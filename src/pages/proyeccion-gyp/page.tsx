@@ -9,6 +9,7 @@ import {
   type AgregadoEmpresa,
 } from './engine';
 import { CIFRAS_VALIDADAS, EMPRESAS } from './seed';
+import { aplicarRama, ventaAcumuladaPorEmpresa } from './condicion';
 import {
   construirFilasEscenarios,
   datosDelCorte,
@@ -182,6 +183,8 @@ export default function ProyeccionGypPage() {
         detalle: o.detalle !== undefined ? o.detalle : (r.detalle ?? null),
         causado: o.causado ?? r.causado,
         escenarios: o.escenarios ?? r.escenarios,
+        // `null` en el override = se le quitó la condición en pantalla.
+        condicion: o.condicion !== undefined ? o.condicion : (r.condicion ?? null),
         cuenta: o.cuenta ?? r.cuenta,
         cc: o.cc ?? r.cc,
         combinada: o.combinada ?? r.combinada,
@@ -212,6 +215,7 @@ export default function ProyeccionGypPage() {
         nivel: x.nivel,
         causado: x.causado,
         escenarios: x.escenarios,
+        condicion: x.condicion ?? null,
         presupuesto: pptoPorConcepto.get(kk(x.empresa, x.concepto)) ?? null,
       });
     });
@@ -318,6 +322,19 @@ export default function ProyeccionGypPage() {
   const val = proyeccion.val;
   const agg = proyeccion.agg;
 
+  // Reglas condicionales: la regla con la rama que REALMENTE se aplicó. Es lo
+  // que deben mostrar las pestañas que explican un número (Resultado, Comparar):
+  // si una cuenta salió por la regla 2, su traza tiene que hablar de la regla 2.
+  // Mismo orden que `reglas`, así que `val[i]` sigue emparejando.
+  const reglasAplicadas = useMemo(
+    () =>
+      reglas.map((r, i) => {
+        const d = escenarios.condiciones?.[i];
+        return d ? aplicarRama(r, d.rama) : r;
+      }),
+    [reglas, escenarios.condiciones],
+  );
+
   // Semi Neto por empresa (proyectado y causado) para «Así quedaría» (CP-26).
   const semiNeto = useMemo(() => {
     const out: Record<string, { proy: number; caus: number }> = {};
@@ -353,6 +370,9 @@ export default function ProyeccionGypPage() {
         caus: esc.causado.val[i] ?? 0,
         snProy: esc.proyeccion.agg[emp]?.sn ?? 0,
         snCaus: esc.causado.agg[emp]?.sn ?? 0,
+        // Para las condiciones que miran la venta de la empresa (condicion.ts).
+        ventaAcum: ventaAcumuladaPorEmpresa(rs)[emp] ?? 0,
+        ventaProy: esc.proyeccion.venta[emp] ?? 0,
       };
     },
     [reglas, metodos, params, gn, diaDelCorte, diasDelMes],
@@ -634,6 +654,10 @@ export default function ProyeccionGypPage() {
 
   const persistirRegla = async (id: number, rev: number, cambios: CambiosRegla, que: string) => {
     await asegurarMetodo(cambios.metodo);
+    // Las reglas alternativas (2…N) también tienen que existir en
+    // `proyeccion_metodo`: la corrida programada solo conoce los métodos de la base.
+    for (const e of cambios.condicion?.ademas ?? []) await asegurarMetodo(e.regla.metodo);
+    await asegurarMetodo(cambios.condicion?.sino.metodo);
     const r = await actualizarRegla(id, rev, cambios);
     avisarEscritura(r, que);
     if (r.ok) fijarRev(id, r.rev);
@@ -651,6 +675,12 @@ export default function ProyeccionGypPage() {
     combinada: o.combinada ?? b.combinada,
     centro_costo: o.cc ?? b.cc,
     cuenta_contable: o.cuenta ?? b.cuenta,
+    // La condición viaja SOLO si la regla tiene o tuvo una. Así, mientras la
+    // columna `condicion` no exista en la base, guardar las demás reglas sigue
+    // funcionando: si viajara siempre, todo UPDATE fallaría por la columna.
+    ...((o.condicion !== undefined || b.condicion != null) && {
+      condicion: o.condicion !== undefined ? o.condicion : (b.condicion ?? null),
+    }),
   });
 
   const guardarRegla = (key: string, cambios: Partial<Override>) => {
@@ -1168,6 +1198,7 @@ export default function ProyeccionGypPage() {
           series={data.series}
           val={val}
           valCausado={causado.val}
+          condiciones={escenarios.condiciones}
           semiNeto={semiNeto}
           eliminadas={eliminadas}
           onModRegla={guardarRegla}
@@ -1189,7 +1220,7 @@ export default function ProyeccionGypPage() {
           aggCausado={causado.agg}
           cifrasValidadas={CIFRAS_VALIDADAS}
           tot={tot}
-          reglas={reglas}
+          reglas={reglasAplicadas}
           val={val}
           metodos={metodos}
           params={params}
@@ -1220,7 +1251,7 @@ export default function ProyeccionGypPage() {
       {tab === 'comparar' && (
         <PestanaComparar
           empresas={EMPRESAS}
-          reglas={reglas}
+          reglas={reglasAplicadas}
           valProyeccion={val}
           valCausado={causado.val}
           presupuesto={presupuesto}
