@@ -82,17 +82,17 @@ function sumaN(serie, n) {
 const SUJETOS = [
 	{
 		id: "acumulado",
-		label: "Lo que trae la cuenta al corte (acumulado real)",
+		label: "El real al corte",
 		grupo: "cuenta"
 	},
 	{
 		id: "proyectado",
-		label: "Lo que da la regla 1 en el proyectado",
+		label: "El proyectado de la forma de arriba",
 		grupo: "cuenta"
 	},
 	{
 		id: "causado",
-		label: "Lo que da la regla 1 en el causado",
+		label: "El causado de la forma de arriba",
 		grupo: "cuenta"
 	},
 	{
@@ -117,7 +117,7 @@ const SUJETOS = [
 	},
 	{
 		id: "venta_proyectada",
-		label: "La venta proyectada de la empresa (regla 1)",
+		label: "La venta proyectada de la empresa",
 		grupo: "empresa"
 	}
 ];
@@ -329,12 +329,16 @@ function normalizarCondicion(x) {
 			});
 		}
 	}
+	const soloCausado = o.aplica === "causado";
 	return {
 		...principal,
 		...ademas.length > 0 && { ademas },
-		sino
+		sino,
+		...soloCausado && { aplica: "causado" }
 	};
 }
+/** ¿La condición se aplica solo en el causado? */
+const esSoloCausado = (c) => c?.aplica === "causado";
 /** La regla alternativa de la rama `rama` (2…N); `null` para la 1. */
 function alternativaDeRama(c, rama) {
 	if (rama <= 1) return null;
@@ -346,6 +350,10 @@ function aplicarRama(r, rama) {
 	const { condicion, ...resto } = r;
 	const s = condicion ? alternativaDeRama(condicion, rama) : null;
 	if (!s) return resto;
+	if (s.metodo === "igual_regla1") return {
+		...resto,
+		causado: s.causado ?? r.causado
+	};
 	return {
 		...resto,
 		metodo: s.metodo,
@@ -367,6 +375,8 @@ function aplicarRama(r, rama) {
 function resolverCondiciones(reglas, calcularRegla1) {
 	if (!reglas.some((r) => r.condicion)) return {
 		reglas,
+		reglasProyeccion: reglas,
+		reglasCausado: reglas,
 		decisiones: reglas.map(() => null)
 	};
 	const pasada1 = calcularRegla1(reglas.map((r) => aplicarRama(r, 1)));
@@ -374,7 +384,7 @@ function resolverCondiciones(reglas, calcularRegla1) {
 	const decisiones = reglas.map((r, i) => {
 		const c = r.condicion;
 		if (!c) return null;
-		return elegirRama(c, {
+		const d = elegirRama(c, {
 			acumulado: r.acum ?? 0,
 			proyectado: pasada1.proyeccion[i] ?? 0,
 			causado: pasada1.causado[i] ?? 0,
@@ -383,11 +393,27 @@ function resolverCondiciones(reglas, calcularRegla1) {
 			ventaAcumulada: ventaAcum[r.empresa] ?? 0,
 			ventaProyectada: pasada1.ventaProyeccion?.[r.empresa] ?? 0
 		});
+		return esSoloCausado(c) ? {
+			...d,
+			soloCausado: true
+		} : d;
 	});
+	const reglasCausado = reglas.map((r, i) => aplicarRama(r, ramaEnEscenario(decisiones[i], "CAUSADO")));
 	return {
-		reglas: reglas.map((r, i) => aplicarRama(r, decisiones[i]?.rama ?? 1)),
+		reglas: reglasCausado,
+		reglasProyeccion: reglas.map((r, i) => aplicarRama(r, ramaEnEscenario(decisiones[i], "PROYECCION"))),
+		reglasCausado,
 		decisiones
 	};
+}
+/**
+* La rama que vale en un escenario: la decidida, salvo en el PROYECTADO de una
+* condición «solo en el causado», que va siempre con la regla 1.
+*/
+function ramaEnEscenario(d, escenario) {
+	if (!d) return 1;
+	if (d.soloCausado && escenario === "PROYECCION") return 1;
+	return d.rama;
 }
 //#endregion
 //#region src/pages/proyeccion-gyp/engine.ts
@@ -699,8 +725,10 @@ function calcular({ reglas: R, metodos: M, params, empresas, gn, escenario = "PR
 * Reglas condicionales (24-nov-2026): si alguna regla trae `condicion`, primero
 * se corren los dos escenarios con todas en su regla 1, cada condicional decide
 * su rama con esos montos, y recién ahí se corren los escenarios definitivos.
-* La rama elegida vale para LOS DOS escenarios (ver condicion.ts). Sin reglas
-* condicionales es exactamente lo de antes: dos llamadas a `calcular()`.
+* La rama elegida vale para LOS DOS escenarios (ver condicion.ts), salvo en las
+* condiciones «solo en el causado» (`aplica: 'causado'`, 3-dic-2026): ahí el
+* proyectado corre con la regla 1. Sin reglas condicionales es exactamente lo de
+* antes: dos llamadas a `calcular()`.
 *
 * _Requirements: 16.1, 16.2_
 */
@@ -717,7 +745,7 @@ function calcularEscenarios(opts) {
 			escenario: "CAUSADO"
 		})
 	});
-	const { reglas, decisiones } = resolverCondiciones(opts.reglas, (r1) => {
+	const { reglasProyeccion, reglasCausado, decisiones } = resolverCondiciones(opts.reglas, (r1) => {
 		const p1 = dos(r1);
 		return {
 			proyeccion: p1.proyeccion.val,
@@ -726,7 +754,16 @@ function calcularEscenarios(opts) {
 		};
 	});
 	return {
-		...dos(reglas),
+		proyeccion: calcular({
+			...opts,
+			reglas: reglasProyeccion,
+			escenario: "PROYECCION"
+		}),
+		causado: calcular({
+			...opts,
+			reglas: reglasCausado,
+			escenario: "CAUSADO"
+		}),
 		condiciones: decisiones
 	};
 }

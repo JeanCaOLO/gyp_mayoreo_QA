@@ -120,7 +120,7 @@ describe('exportación de reglas a Excel', () => {
     });
     const iC = COLUMNAS_REGLAS.indexOf('Condicion');
     const iR = COLUMNAS_REGLAS.indexOf('Regla aplicada');
-    expect(filas[0][iC]).toBe('Si el acumulado es menor que 0: Promedio 9 meses; si no: Promedio 9 meses');
+    expect(filas[0][iC]).toBe('Si el real al corte es menor que 0: Promedio 9 meses; si no: Promedio 9 meses');
     expect(filas[0][iR]).toBe('Regla 2');
     expect(filas[1][iC]).toBe('');
     expect(filas[1][iR]).toBe('');

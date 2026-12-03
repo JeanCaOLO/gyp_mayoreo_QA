@@ -102,7 +102,12 @@ export function filasDeReglas(e: EntradaExportacionReglas): CeldaRegla[][] {
         // Regla condicional: la frase completa y qué rama salió. Las columnas de
         // método/valor de arriba son las de la regla 1.
         regla.condicion ? describirCondicion(regla.condicion, regla.metodo, e.metodos) : '',
-        regla.condicion ? `Regla ${e.condiciones?.[i]?.rama ?? 1}` : '',
+        // «Solo en el causado»: el proyectado va siempre con la regla 1; se dicen las dos.
+        regla.condicion
+          ? e.condiciones?.[i]?.soloCausado
+            ? `Regla ${e.condiciones[i]!.rama} (causado) · Regla 1 (proyectado)`
+            : `Regla ${e.condiciones?.[i]?.rama ?? 1}`
+          : '',
       ];
     });
 }

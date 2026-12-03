@@ -287,3 +287,73 @@ meses, «comparar con», línea «Hoy» con los montos que usa la condición),
 
 Prisma no tiene concepto «Ventas»: su venta de la empresa da 0, igual que en los
 «% de la venta» del motor.
+
+## Solo en el causado y «la misma forma de arriba» (3-dic-2026)
+
+Pedido de Control: «si lo que ya trae la cuenta al corte supera el causado, el
+causado es el real; el proyectado no se toca». Se podía armar, pero la rama valía
+para los dos escenarios y había que repetir en la regla 2 el mismo método y los
+mismos meses. En la prueba se puso Mediana arriba y Último mes cerrado abajo, y
+eso cambiaba el proyectado sin que nadie lo quisiera.
+
+### Qué cambia
+
+- **¿Dónde aplica?** «En proyectado y causado» (lo de siempre) o **«Solo en el
+  causado»**. Con solo causado, la rama se decide igual, pero el proyectado corre
+  siempre con la regla 1. Las reglas alternativas quedan fijas en «la misma forma»
+  y solo eligen cómo se causa.
+- **«La misma forma de arriba»** (`metodo: "igual_regla1"`): conserva método,
+  meses y valor de la regla 1 y cambia solo el causado. Es la opción por defecto de
+  una alternativa nueva. Sin «cómo se causa» no cambia nada, así que no deja guardar.
+- **Atajo «El causado nunca por debajo del real»**: arma la condición entera
+  (solo causado; el real al corte es menor que el causado de la forma de arriba →
+  regla 1; si no → misma forma, causado «lo asentado al corte»). Marca «sin signo»
+  si la cuenta viene en negativo. No aparece en la fórmula de venta ni en la
+  derivada, porque su causado ya es el real.
+- **Textos**: «El real al corte», «El causado de la forma de arriba», «un número
+  fijo / otro monto», «→ Entonces:». La línea «Hoy» es una frase con ✓/✗ por
+  condición y dice qué pasa con la regla que sale. El aviso de signo aparece solo
+  en cuentas que vienen en negativo.
+- Elegir la forma de una alternativa ya **no pisa** el «cómo se causa» elegido;
+  solo lo sugiere si estaba vacío.
+
+### Forma guardada
+
+Un campo opcional más en el mismo jsonb; **sin migración**: el CHECK solo pide un
+objeto con `sino`.
+
+```json
+{ "sujeto": "acumulado", "operador": "<", "valor": 0,
+  "contra": { "sujeto": "causado", "factor": 1 },
+  "sino": { "metodo": "igual_regla1", "valor": null, "n": null, "causado": "real" },
+  "aplica": "causado" }
+```
+
+Sin `aplica` (todo lo guardado hasta el 2-dic) vale para los dos escenarios, como
+antes. Un `aplica` desconocido también se lee como los dos.
+
+### Cómo lo calcula el motor
+
+`resolverCondiciones` devuelve `reglasProyeccion` y `reglasCausado`.
+`calcularEscenarios` corre cada escenario con las suyas. `ramaEnEscenario` dice
+qué rama vale en cada uno; la usan la traza (Reglas, Resultado, Comparar) para
+explicar el número del escenario que se mira.
+
+### Archivos
+
+`condicion.ts` (`aplica`, `MISMA_FORMA`, `ramaEnEscenario`, `esSoloCausado`,
+`NOMBRE_CAUSADO`, validación y frases), `engine.ts` (`calcularEscenarios`),
+`PanelRegla.tsx` (¿Dónde aplica?, atajo, «Hoy» en frases, aviso de signo, editor
+de alternativas), `PestanaReglas.tsx` (etiqueta «condicional · solo causado» y
+traza), `PestanaComparar.tsx` y `PestanaResultado.tsx` (traza del causado con sus
+reglas), `page.tsx` (reglas aplicadas por escenario), pruebas en
+`condicion.test.ts` (+12) y bundle de la corrida regenerado.
+
+### Despliegue
+
+Sin cambio de esquema. En productivo: desplegar el frontend y volver a pegar
+`supabase/dashboard/corrida-programada.ts` en la Edge Function
+`corrida-programada` (lo hace Yam), **antes** de que alguien guarde una condición
+nueva. La función vieja no conoce `igual_regla1`: una cuenta que caiga en esa
+rama sale en **0** en lo publicado, y una condición «solo en el causado» se
+calcula como «en los dos». Lo mismo vale para la función de QA.

@@ -10,12 +10,16 @@ import {
 } from '../engine';
 import type { ReglaBase } from '../data';
 import {
+  alternativaDeRama,
   aplicarRama,
   comparacionDeRama,
   describirCondicion,
+  esSoloCausado,
   fraseCondicion,
   metodoDeRama,
+  NOMBRE_CAUSADO,
   numeroDeRamas,
+  ramaEnEscenario,
   type CondicionRegla,
   type DecisionCondicion,
 } from '../condicion';
@@ -258,15 +262,22 @@ export default function PestanaReglas({
     // Regla condicional: la traza explica la rama que se aplicó, no la regla 1.
     const d = condiciones?.[i];
     const c = reglas[i].condicion;
-    const r = d ? aplicarRama(reglas[i], d.rama) : reglas[i];
+    const rama = ramaEnEscenario(d, escenario);
+    const r = d ? aplicarRama(reglas[i], rama) : reglas[i];
     const t = trazaRegla(r, metodos[r.metodo], undefined, escenario, v);
     if (d && c) {
       const comp = comparacionDeRama(c, d.rama);
+      const decidio = comp
+        ? `Se cumplió «${fraseCondicion(comp)}» (fue ${fmt(d.monto)}): va la regla ${d.rama} de ${numeroDeRamas(c)}`
+        : `No se cumplió ninguna condición (${fraseCondicion(c)}: fue ${fmt(d.monto)}): va la regla ${d.rama}, la última`;
       t.lineas.unshift({
         etiqueta: 'Condición',
-        texto: comp
-          ? `Se cumplió «${fraseCondicion(comp)}» (fue ${fmt(d.monto)}): va la regla ${d.rama} de ${numeroDeRamas(c)}`
-          : `No se cumplió ninguna condición (${fraseCondicion(c)}: fue ${fmt(d.monto)}): va la regla ${d.rama}, la última`,
+        texto:
+          d.soloCausado && escenario === 'PROYECCION'
+            ? `${decidio}. La condición es solo para el causado: el proyectado sigue con la regla 1.`
+            : d.soloCausado
+              ? `${decidio} (solo en el causado).`
+              : decidio,
       });
     }
     onTraza(t);
@@ -592,11 +603,19 @@ function BloqueTabla({
                         className="mt-0.5 text-[11px] text-amber-700"
                         title={describirCondicion(r.condicion, r.metodo, metodos)}
                       >
-                        <span className="rounded bg-amber-100 px-1.5 py-0.5 font-semibold">condicional</span>{' '}
+                        <span className="rounded bg-amber-100 px-1.5 py-0.5 font-semibold">
+                          {esSoloCausado(r.condicion) ? 'condicional · solo causado' : 'condicional'}
+                        </span>{' '}
                         {(() => {
                           const rama = condiciones?.[i]?.rama ?? 1;
                           const id = metodoDeRama(r.condicion, rama, r.metodo);
-                          return `va la regla ${rama} de ${numeroDeRamas(r.condicion)}: ${metodos[id]?.nombre ?? id}`;
+                          const causa = alternativaDeRama(r.condicion, rama)?.causado;
+                          const extra = causa ? `, causado ${NOMBRE_CAUSADO[causa] ?? causa}` : '';
+                          const texto = `va la regla ${rama} de ${numeroDeRamas(r.condicion)}: ${metodos[id]?.nombre ?? id}${extra}`;
+                          // «Solo en el causado»: esa rama no toca el proyectado de esta fila.
+                          return condiciones?.[i]?.soloCausado && rama > 1
+                            ? `${texto} (en el causado; el proyectado sigue con la regla 1)`
+                            : texto;
                         })()}
                       </div>
                     )}

@@ -841,8 +841,10 @@ export function calcular({
  * Reglas condicionales (24-nov-2026): si alguna regla trae `condicion`, primero
  * se corren los dos escenarios con todas en su regla 1, cada condicional decide
  * su rama con esos montos, y recién ahí se corren los escenarios definitivos.
- * La rama elegida vale para LOS DOS escenarios (ver condicion.ts). Sin reglas
- * condicionales es exactamente lo de antes: dos llamadas a `calcular()`.
+ * La rama elegida vale para LOS DOS escenarios (ver condicion.ts), salvo en las
+ * condiciones «solo en el causado» (`aplica: 'causado'`, 3-dic-2026): ahí el
+ * proyectado corre con la regla 1. Sin reglas condicionales es exactamente lo de
+ * antes: dos llamadas a `calcular()`.
  *
  * _Requirements: 16.1, 16.2_
  */
@@ -851,13 +853,17 @@ export function calcularEscenarios(opts: CalcularOpts): ResultadoEscenarios {
     proyeccion: calcular({ ...opts, reglas, escenario: 'PROYECCION' }),
     causado: calcular({ ...opts, reglas, escenario: 'CAUSADO' }),
   });
-  const { reglas, decisiones } = resolverCondiciones(opts.reglas, (r1) => {
+  const { reglasProyeccion, reglasCausado, decisiones } = resolverCondiciones(opts.reglas, (r1) => {
     const p1 = dos(r1);
     // La venta por empresa del proyectado: la condición «venta proyectada de la
     // empresa» mira este mismo número (el de los «% de la venta»).
     return { proyeccion: p1.proyeccion.val, causado: p1.causado.val, ventaProyeccion: p1.proyeccion.venta };
   });
-  return { ...dos(reglas), condiciones: decisiones };
+  return {
+    proyeccion: calcular({ ...opts, reglas: reglasProyeccion, escenario: 'PROYECCION' }),
+    causado: calcular({ ...opts, reglas: reglasCausado, escenario: 'CAUSADO' }),
+    condiciones: decisiones,
+  };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

@@ -46,6 +46,18 @@
  * por separado en cada escenario, el proyectado podría salir de la regla 1 y el
  * causado de la regla 3 de la misma cuenta, y nadie sabría explicar el número.
  *
+ * ── Solo en el causado (`aplica: 'causado'`, 3-dic-2026) ──
+ * Pedido de Control: «que la condición cambie el causado y el proyectado siga con
+ * la regla 1». Con `aplica: 'causado'` la rama elegida se usa SOLO en el escenario
+ * causado; el proyectado corre siempre con la regla 1. Es una decisión explícita
+ * del usuario, no el desfase que se evita arriba. Sin `aplica` (todo lo guardado
+ * antes del 3-dic) vale para los dos, como siempre.
+ *
+ * ── La misma forma de arriba (`MISMA_FORMA`, 3-dic-2026) ──
+ * Una regla alternativa puede decir «la misma forma que la regla 1» y cambiar
+ * solo cómo se causa. Así no hay que repetir método, meses y valor (y no se
+ * desfasan si alguien cambia la regla 1 después).
+ *
  * ── Los signos ──
  * Se compara con el signo CRUDO, el mismo que muestra la pestaña Reglas: los
  * ingresos vienen negativos (créditos). «Venta mayor que 1.000.000» en crudo es
@@ -92,8 +104,18 @@ export interface ContraCondicion {
 /** Cómo se compara. `entre` y `fuera` usan `valor` y `valor2` (incluidos). */
 export type OperadorCondicion = '>' | '>=' | '<' | '<=' | '=' | '!=' | 'entre' | 'fuera';
 
+/** Dónde aplica la rama elegida: en los dos escenarios o solo en el causado. */
+export type AplicaCondicion = 'ambos' | 'causado';
+
+/**
+ * Método de una regla alternativa que significa «la misma forma que la regla 1»:
+ * conserva su método, meses y valor, y solo cambia cómo se causa.
+ */
+export const MISMA_FORMA = 'igual_regla1';
+
 /** Una regla alternativa (2, 3, … o la última): cómo se estima si le toca. */
 export interface ReglaAlternativa {
+  /** Id del método, o {@link MISMA_FORMA}. */
   metodo: string;
   /** Sobrescribe el valor del método (% en tanto por uno, o monto). */
   valor: number | null;
@@ -135,6 +157,8 @@ export interface CondicionRegla extends Comparacion {
   ademas?: CasoCondicion[];
   /** La última regla: si no se cumple ninguna condición. */
   sino: ReglaAlternativa;
+  /** Dónde aplica la rama elegida. Ausente = `'ambos'` (lo de antes del 3-dic). */
+  aplica?: AplicaCondicion;
 }
 
 /** Qué decidió una regla condicional, para mostrarlo y explicarlo. */
@@ -153,6 +177,8 @@ export interface DecisionCondicion {
   cumple: boolean;
   /** El límite contra el que se comparó, si era otro monto (`contra`). */
   umbral?: number;
+  /** La rama solo se aplica en el causado; el proyectado va con la regla 1. */
+  soloCausado?: boolean;
 }
 
 /**
@@ -172,14 +198,14 @@ export interface MontosCondicion {
 }
 
 export const SUJETOS: { id: SujetoCondicion; label: string; grupo: 'cuenta' | 'empresa' }[] = [
-  { id: 'acumulado', label: 'Lo que trae la cuenta al corte (acumulado real)', grupo: 'cuenta' },
-  { id: 'proyectado', label: 'Lo que da la regla 1 en el proyectado', grupo: 'cuenta' },
-  { id: 'causado', label: 'Lo que da la regla 1 en el causado', grupo: 'cuenta' },
+  { id: 'acumulado', label: 'El real al corte', grupo: 'cuenta' },
+  { id: 'proyectado', label: 'El proyectado de la forma de arriba', grupo: 'cuenta' },
+  { id: 'causado', label: 'El causado de la forma de arriba', grupo: 'cuenta' },
   { id: 'promedio', label: 'El promedio de los últimos meses', grupo: 'cuenta' },
   { id: 'ultimo', label: 'El mes pasado', grupo: 'cuenta' },
   { id: 'presupuesto', label: 'El presupuesto del mes', grupo: 'cuenta' },
   { id: 'venta_acumulada', label: 'La venta de la empresa al corte', grupo: 'empresa' },
-  { id: 'venta_proyectada', label: 'La venta proyectada de la empresa (regla 1)', grupo: 'empresa' },
+  { id: 'venta_proyectada', label: 'La venta proyectada de la empresa', grupo: 'empresa' },
 ];
 
 /** El monto crudo (con signo) de un sujeto. */
@@ -231,7 +257,7 @@ export const OPERADORES: { id: OperadorCondicion; label: string }[] = [
 ];
 
 const SUJETO_CORTO: Record<SujetoCondicion, string> = {
-  acumulado: 'el acumulado',
+  acumulado: 'el real al corte',
   proyectado: 'el proyectado',
   causado: 'el causado',
   promedio: 'el promedio',
@@ -425,8 +451,13 @@ export function normalizarCondicion(x: unknown): CondicionRegla | null {
     }
   }
 
-  return { ...principal, ...(ademas.length > 0 && { ademas }), sino };
+  // `aplica` desconocido o ausente = los dos escenarios (lo de siempre).
+  const soloCausado = o.aplica === 'causado';
+  return { ...principal, ...(ademas.length > 0 && { ademas }), sino, ...(soloCausado && { aplica: 'causado' as const }) };
 }
+
+/** ¿La condición se aplica solo en el causado? */
+export const esSoloCausado = (c: CondicionRegla | null | undefined): boolean => c?.aplica === 'causado';
 
 /** Problemas de una comparación; `quien` dice de qué regla es, para el mensaje. */
 function erroresComparacion(c: Comparacion, quien: string, concepto?: string): string[] {
@@ -463,6 +494,10 @@ function erroresComparacion(c: Comparacion, quien: string, concepto?: string): s
 /** Problemas de una regla alternativa. */
 function erroresAlternativa(r: ReglaAlternativa | undefined, quien: string, metodos: Record<string, Metodo>): string[] {
   if (!r?.metodo) return [`${quien}: falta elegir cómo se estima.`];
+  if (r.metodo === MISMA_FORMA) {
+    // La misma forma con el mismo causado da exactamente la regla 1: no cambia nada.
+    return r.causado ? [] : [`${quien}: con «la misma forma de arriba», elegí cómo se causa (si no, no cambia nada).`];
+  }
   // La corrida programada no lee `proyeccion_formula`: allí la regla no
   // encontraría su método y la cuenta saldría en 0 sin ningún error.
   if (esFormulaPropia(r.metodo)) return [`${quien}: no puede ser una fórmula de «Mis fórmulas»; elegí un método.`];
@@ -502,6 +537,8 @@ export function aplicarRama(r: Regla, rama: number): Regla {
   const { condicion, ...resto } = r;
   const s = condicion ? alternativaDeRama(condicion, rama) : null;
   if (!s) return resto;
+  // «La misma forma de arriba»: método, meses y valor de la regla; solo el causado cambia.
+  if (s.metodo === MISMA_FORMA) return { ...resto, causado: s.causado ?? r.causado };
   return {
     ...resto,
     metodo: s.metodo,
@@ -513,8 +550,15 @@ export function aplicarRama(r: Regla, rama: number): Regla {
 
 /** Resultado de resolver las condiciones de un juego de reglas. */
 export interface CondicionesResueltas {
-  /** Las reglas con su rama ya aplicada, en el mismo orden. */
+  /**
+   * Las reglas con su rama ya aplicada, en el mismo orden: las del CAUSADO.
+   * Igual a `reglasCausado`; se conserva por compatibilidad.
+   */
   reglas: Regla[];
+  /** Las reglas para el escenario PROYECTADO (las «solo causado» van en su regla 1). */
+  reglasProyeccion: Regla[];
+  /** Las reglas para el escenario CAUSADO. */
+  reglasCausado: Regla[];
   /** Decisión por regla, en el mismo orden; `null` si la regla no es condicional. */
   decisiones: (DecisionCondicion | null)[];
 }
@@ -539,7 +583,7 @@ export function resolverCondiciones(
   },
 ): CondicionesResueltas {
   const hay = reglas.some((r) => r.condicion);
-  if (!hay) return { reglas, decisiones: reglas.map(() => null) };
+  if (!hay) return { reglas, reglasProyeccion: reglas, reglasCausado: reglas, decisiones: reglas.map(() => null) };
 
   const regla1 = reglas.map((r) => aplicarRama(r, 1));
   const pasada1 = calcularRegla1(regla1);
@@ -548,7 +592,7 @@ export function resolverCondiciones(
   const decisiones = reglas.map((r, i): DecisionCondicion | null => {
     const c = r.condicion;
     if (!c) return null;
-    return elegirRama(c, {
+    const d = elegirRama(c, {
       acumulado: r.acum ?? 0,
       proyectado: pasada1.proyeccion[i] ?? 0,
       causado: pasada1.causado[i] ?? 0,
@@ -557,12 +601,25 @@ export function resolverCondiciones(
       ventaAcumulada: ventaAcum[r.empresa] ?? 0,
       ventaProyectada: pasada1.ventaProyeccion?.[r.empresa] ?? 0,
     });
+    return esSoloCausado(c) ? { ...d, soloCausado: true } : d;
   });
 
-  return {
-    reglas: reglas.map((r, i) => aplicarRama(r, decisiones[i]?.rama ?? 1)),
-    decisiones,
-  };
+  const reglasCausado = reglas.map((r, i) => aplicarRama(r, ramaEnEscenario(decisiones[i], 'CAUSADO')));
+  const reglasProyeccion = reglas.map((r, i) => aplicarRama(r, ramaEnEscenario(decisiones[i], 'PROYECCION')));
+  return { reglas: reglasCausado, reglasProyeccion, reglasCausado, decisiones };
+}
+
+/**
+ * La rama que vale en un escenario: la decidida, salvo en el PROYECTADO de una
+ * condición «solo en el causado», que va siempre con la regla 1.
+ */
+export function ramaEnEscenario(
+  d: DecisionCondicion | null | undefined,
+  escenario: 'PROYECCION' | 'CAUSADO',
+): number {
+  if (!d) return 1;
+  if (d.soloCausado && escenario === 'PROYECCION') return 1;
+  return d.rama;
 }
 
 /** Número en es-VE sin decimales salvo que los tenga (para las frases). */
@@ -625,13 +682,29 @@ export function describirCondicion(
   metodos: Record<string, Metodo>,
 ): string {
   const nombre = (id: string) => metodos[id]?.nombre ?? id;
+  const alternativa = (a: ReglaAlternativa) => {
+    const causa = a.causado ? `causado ${NOMBRE_CAUSADO[a.causado] ?? a.causado}` : '';
+    // «La misma forma»: lo único que cambia es el causado, así que solo se dice eso.
+    if (a.metodo === MISMA_FORMA) return causa || 'la misma forma';
+    return causa ? `${nombre(a.metodo)}, ${causa}` : nombre(a.metodo);
+  };
   const partes = [`Si ${fraseCondicion(c)}: ${nombre(metodoRegla1)}`];
-  (c.ademas ?? []).forEach((e) => partes.push(`si no, si ${fraseCondicion(e)}: ${nombre(e.regla.metodo)}`));
-  partes.push(`si no: ${nombre(c.sino.metodo)}`);
-  return partes.join('; ');
+  (c.ademas ?? []).forEach((e) => partes.push(`si no, si ${fraseCondicion(e)}: ${alternativa(e.regla)}`));
+  partes.push(`si no: ${alternativa(c.sino)}`);
+  const frase = partes.join('; ');
+  return esSoloCausado(c) ? `${frase} (solo en el causado)` : frase;
 }
+
+/** Cómo se causa, en palabras (para las frases). Mismos textos que la pantalla. */
+export const NOMBRE_CAUSADO: Record<Causado, string> = {
+  igual: 'igual que el proyectado',
+  habiles: 'por días hábiles',
+  calendario: 'por días de calendario',
+  real: 'el real al corte (sin cálculo)',
+};
 
 /** El nombre del método que aplica la rama `rama` (para la tabla y la traza). */
 export function metodoDeRama(c: CondicionRegla, rama: number, metodoRegla1: string): string {
-  return alternativaDeRama(c, rama)?.metodo ?? metodoRegla1;
+  const m = alternativaDeRama(c, rama)?.metodo;
+  return !m || m === MISMA_FORMA ? metodoRegla1 : m;
 }

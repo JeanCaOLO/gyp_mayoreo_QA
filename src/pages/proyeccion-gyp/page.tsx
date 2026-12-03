@@ -9,7 +9,7 @@ import {
   type AgregadoEmpresa,
 } from './engine';
 import { CIFRAS_VALIDADAS, EMPRESAS } from './seed';
-import { aplicarRama, ventaAcumuladaPorEmpresa } from './condicion';
+import { aplicarRama, ramaEnEscenario, ventaAcumuladaPorEmpresa } from './condicion';
 import {
   construirFilasEscenarios,
   datosDelCorte,
@@ -325,13 +325,14 @@ export default function ProyeccionGypPage() {
   // Reglas condicionales: la regla con la rama que REALMENTE se aplicó. Es lo
   // que deben mostrar las pestañas que explican un número (Resultado, Comparar):
   // si una cuenta salió por la regla 2, su traza tiene que hablar de la regla 2.
-  // Mismo orden que `reglas`, así que `val[i]` sigue emparejando.
+  // Mismo orden que `reglas`, así que `val[i]` sigue emparejando. Las condiciones
+  // «solo en el causado» van con la regla 1 en el proyectado: por eso hay dos.
   const reglasAplicadas = useMemo(
-    () =>
-      reglas.map((r, i) => {
-        const d = escenarios.condiciones?.[i];
-        return d ? aplicarRama(r, d.rama) : r;
-      }),
+    () => reglas.map((r, i) => aplicarRama(r, ramaEnEscenario(escenarios.condiciones?.[i], 'PROYECCION'))),
+    [reglas, escenarios.condiciones],
+  );
+  const reglasAplicadasCausado = useMemo(
+    () => reglas.map((r, i) => aplicarRama(r, ramaEnEscenario(escenarios.condiciones?.[i], 'CAUSADO'))),
     [reglas, escenarios.condiciones],
   );
 
@@ -1221,6 +1222,7 @@ export default function ProyeccionGypPage() {
           cifrasValidadas={CIFRAS_VALIDADAS}
           tot={tot}
           reglas={reglasAplicadas}
+          reglasCausado={reglasAplicadasCausado}
           val={val}
           metodos={metodos}
           params={params}
@@ -1252,6 +1254,7 @@ export default function ProyeccionGypPage() {
         <PestanaComparar
           empresas={EMPRESAS}
           reglas={reglasAplicadas}
+          reglasCausado={reglasAplicadasCausado}
           valProyeccion={val}
           valCausado={causado.val}
           presupuesto={presupuesto}

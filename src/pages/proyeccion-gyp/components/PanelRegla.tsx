@@ -12,13 +12,19 @@ import {
 import { recomendar, semaforoDeError, type ErrorOpcion, type Semaforo } from '../wape';
 import {
   MESES_DEFECTO,
+  MISMA_FORMA,
+  NOMBRE_CAUSADO,
   OPERADORES,
   SUJETOS,
+  alternativaDeRama,
+  comparaContraMonto,
+  cumpleCondicion,
   elegirRama,
   esFormulaPropia,
-  montoDeSujeto,
+  esSoloCausado,
+  montoComparado,
   nombreSujeto,
-  sujetosUsados,
+  umbralComparado,
   usaDosLimites,
   validarCondicion,
   type Comparacion,
@@ -73,7 +79,7 @@ const CAUSADOS: { id: Causado; label: string }[] = [
   { id: 'igual', label: 'Igual que el proyectado' },
   { id: 'habiles', label: 'Por días hábiles' },
   { id: 'calendario', label: 'Por días de calendario' },
-  { id: 'real', label: 'Lo asentado al corte' },
+  { id: 'real', label: 'El real al corte, tal cual (sin cálculo)' },
 ];
 
 /** Borrador editable de una regla dentro del panel. */
@@ -124,6 +130,8 @@ interface BorradorAlternativa {
  */
 interface BorradorCondicion extends BorradorComparacion {
   activa: boolean;
+  /** La condición solo cambia el causado; el proyectado sigue con la forma de arriba. */
+  soloCausado: boolean;
   ademas: (BorradorComparacion & { regla: BorradorAlternativa })[];
   sino: BorradorAlternativa;
 }
@@ -149,8 +157,12 @@ const aMeses = (t: string): number | null => {
   return Number.isFinite(v) && v >= 1 ? v : null;
 };
 
-const alternativaVacia = (metodos: Record<string, Metodo>): BorradorAlternativa => ({
-  metodo: metodos.m_fijo ? 'm_fijo' : (Object.keys(metodos)[0] ?? ''),
+/**
+ * Alternativa nueva: «la misma forma de arriba». Lo habitual es cambiar solo cómo
+ * se causa; arrancar en «monto fijo 0» obligaba a repetir método y meses a mano.
+ */
+const alternativaVacia = (): BorradorAlternativa => ({
+  metodo: MISMA_FORMA,
   valor: '',
   n: null,
   causado: '',
@@ -184,9 +196,10 @@ function borradorDeAlternativa(r: ReglaAlternativa, metodos: Record<string, Meto
 /** Borrador inicial: la condición guardada, o una vacía lista para armar. */
 function borradorCondicion(regla: Regla, metodos: Record<string, Metodo>): BorradorCondicion {
   const c = regla.condicion;
-  if (!c) return { activa: false, ...comparacionVacia(), ademas: [], sino: alternativaVacia(metodos) };
+  if (!c) return { activa: false, soloCausado: false, ...comparacionVacia(), ademas: [], sino: alternativaVacia() };
   return {
     activa: true,
+    soloCausado: esSoloCausado(c),
     ...borradorDeComparacion(c),
     ademas: (c.ademas ?? []).map((e) => ({
       ...borradorDeComparacion(e),
@@ -233,15 +246,69 @@ function alternativaDeBorrador(b: BorradorAlternativa, metodos: Record<string, M
 
 /** Borrador → condición tal como se guarda. */
 function condicionDeBorrador(bc: BorradorCondicion, metodos: Record<string, Metodo>): CondicionRegla {
+  // «Solo en el causado»: el proyectado no cambia, así que cada alternativa es
+  // «la misma forma» y solo elige cómo se causa (la pantalla no ofrece otra).
+  const alt = (a: BorradorAlternativa): ReglaAlternativa =>
+    bc.soloCausado
+      ? { metodo: MISMA_FORMA, valor: null, n: null, ...(a.causado && { causado: a.causado }) }
+      : alternativaDeBorrador(a, metodos);
   return {
     ...comparacionDeBorrador(bc),
     // Sin escalones intermedios no se escribe `ademas`: la condición queda con
     // la misma forma que antes del 26-nov.
     ...(bc.ademas.length > 0 && {
-      ademas: bc.ademas.map((e) => ({ ...comparacionDeBorrador(e), regla: alternativaDeBorrador(e.regla, metodos) })),
+      ademas: bc.ademas.map((e) => ({ ...comparacionDeBorrador(e), regla: alt(e.regla) })),
     }),
-    sino: alternativaDeBorrador(bc.sino, metodos),
+    sino: alt(bc.sino),
+    // Solo se escribe si es «solo causado»: lo demás queda como antes del 3-dic.
+    ...(bc.soloCausado && { aplica: 'causado' as const }),
   };
+}
+
+/**
+ * Atajo «el causado nunca por debajo del real»: si el real al corte es menor que
+ * el causado de la forma de arriba, regla 1; si no, la misma forma causada con lo
+ * asentado al corte. Solo en el causado. En cuentas que vienen en negativo
+ * (ingresos) compara sin signo.
+ */
+function borradorCausadoMinimoReal(acum: number): BorradorCondicion {
+  return {
+    activa: true,
+    soloCausado: true,
+    ...comparacionVacia(),
+    sujeto: 'acumulado',
+    operador: '<',
+    contraActivo: true,
+    contraSujeto: 'causado',
+    factor: '1',
+    absoluto: acum < 0,
+    ademas: [],
+    sino: { metodo: MISMA_FORMA, valor: '', n: null, causado: 'real' },
+  };
+}
+
+/**
+ * Una comparación con los montos de hoy, en una frase: «el real al corte
+ * (92.054) no es menor que el causado (87.882)».
+ */
+function fraseHoy(c: Comparacion, montos: MontosCondicion): { cumple: boolean; texto: string } {
+  const cumple = cumpleCondicion(c, montos);
+  const quien = nombreSujeto(c.sujeto, c.meses);
+  const op = OPERADORES.find((o) => o.id === c.operador)?.label ?? c.operador;
+  const x = montoComparado(c, montos);
+  let limite: string;
+  if (comparaContraMonto(c)) {
+    const k = c.contra!;
+    const factor = Number.isFinite(k.factor) && k.factor !== 1 ? `${k.factor} × ` : '';
+    limite = `${factor}${nombreSujeto(k.sujeto, k.meses)} (${fmt(umbralComparado(c, montos))})`;
+  } else if (usaDosLimites(c.operador)) {
+    const b = c.valor2 ?? c.valor;
+    limite = `${fmt(Math.min(c.valor, b))} y ${fmt(Math.max(c.valor, b))}`;
+  } else {
+    limite = fmt(c.valor);
+  }
+  const sinSigno = c.absoluto ? ' (sin signo)' : '';
+  return { cumple, texto: `${quien} (${fmt(x)}) ${cumple ? '' : 'no '}${op} ${limite}${sinSigno}` };
 }
 
 /** Resultado de recalcular con el borrador de la regla («Así quedaría»). */
@@ -521,6 +588,31 @@ export default function PanelRegla({
   };
   const ramaHoy = condBorrador && erroresCondicion.length === 0 ? elegirRama(condBorrador, montosHoy).rama : null;
   const totalRamas = bc.ademas.length + 2;
+  // «Hoy», en frases: cada condición revisada hasta la que decidió, con ✓/✗.
+  const lineasHoy = condBorrador && ramaHoy
+    ? [condBorrador, ...(condBorrador.ademas ?? [])]
+        .slice(0, Math.min(ramaHoy, totalRamas - 1))
+        .map((c) => fraseHoy(c, montosHoy))
+    : [];
+  // Qué pasa con la regla que sale hoy, en palabras.
+  const efectoHoy = (() => {
+    if (!condBorrador || !ramaHoy) return '';
+    const nombreForma = `${m?.nombre ?? b.metodo}`;
+    if (ramaHoy === 1) return `se queda la forma de arriba (${nombreForma}).`;
+    const a = alternativaDeRama(condBorrador, ramaHoy);
+    if (!a) return '';
+    // El caso que pidió Control, dicho sin rodeos: el causado es el real tal cual.
+    if (a.metodo === MISMA_FORMA && a.causado === 'real') {
+      return `el causado muestra el real al corte (${fmt(regla.acum ?? 0)}) tal cual, sin cálculo.`;
+    }
+    const forma = a.metodo === MISMA_FORMA ? `la misma forma (${nombreForma})` : (metodos[a.metodo]?.nombre ?? a.metodo);
+    const causa = a.causado ? `, causado ${NOMBRE_CAUSADO[a.causado]}` : '';
+    return `${forma}${causa}.`;
+  })();
+  // Las cuentas de ingreso vienen negativas: comparar con signo suele dar al revés.
+  const avisoSigno = bc.activa && Math.min(regla.acum ?? 0, regla1?.caus ?? valCausado) < 0 && !bc.absoluto;
+  // La fórmula de venta y la derivada ya causan con el real: el atajo no cambia nada.
+  const atajoAplica = m?.op !== 'formula_venta' && m?.op !== 'derivada';
   // Reglas alternativas: las mismas opciones que aplican a la regla, menos las
   // fórmulas propias (la corrida programada no las lee).
   const metodosAlternativa = metodosList.filter((mm) => aplica(mm) && !esFormulaPropia(mm.id));
@@ -535,7 +627,7 @@ export default function PanelRegla({
         ...ant,
         valor: '',
         valor2: '',
-        regla: alternativaVacia(metodos),
+        regla: alternativaVacia(),
       };
       return { ...p, ademas: [...p.ademas, nuevo] };
     });
@@ -759,15 +851,61 @@ export default function PanelRegla({
 
       {/* 3b · Regla condicional en cascada: si A, regla 1 (lo de arriba); si no, si B, regla 2; … si no, la última. */}
       <div className={`rounded-lg border p-3 ${bc.activa ? 'border-amber-300 bg-amber-50/40' : 'border-slate-200'}`}>
-        <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
-          <input type="checkbox" checked={bc.activa} onChange={(e) => setC('activa', e.target.checked)} />
-          Regla condicional: según un monto, aplicar la regla 1, la 2, la 3…
-        </label>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+            <input type="checkbox" checked={bc.activa} onChange={(e) => setC('activa', e.target.checked)} />
+            Cambiar la forma de estimar cuando se cumpla una condición
+          </label>
+          {atajoAplica && (
+            <button
+              type="button"
+              onClick={() => {
+                // El atajo arma la condición entera: si ya había una, se pregunta antes de pisarla.
+                if (bc.activa && !window.confirm('El atajo reemplaza la condición que ya armaste. ¿Seguir?')) return;
+                // Ingreso: el real o el causado vienen negativos (con real 0, decide el causado).
+                setBc(borradorCausadoMinimoReal(Math.min(regla.acum ?? 0, regla1?.caus ?? valCausado)));
+              }}
+              className="rounded border border-amber-300 bg-white px-2 py-1 text-[11px] font-semibold text-amber-700 hover:bg-amber-50"
+              title="Arma la condición: si el real al corte ya supera el causado, el causado pasa a ser el real. El proyectado no cambia."
+            >
+              Atajo: el causado nunca por debajo del real
+            </button>
+          )}
+        </div>
         {bc.activa && (
           <div className="mt-3 space-y-3 text-xs text-slate-600">
+            {/* Dónde aplica la regla que salga */}
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-slate-700">¿Dónde aplica?</span>
+              {(
+                [
+                  [false, 'En proyectado y causado'],
+                  [true, 'Solo en el causado'],
+                ] as const
+              ).map(([solo, label]) => (
+                <button
+                  key={label}
+                  type="button"
+                  onClick={() => setC('soloCausado', solo)}
+                  className={`rounded border px-2 py-1 text-[11px] font-semibold ${
+                    bc.soloCausado === solo
+                      ? 'border-amber-500 bg-amber-100 text-amber-800'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+              <span className="text-[11px] text-slate-500">
+                {bc.soloCausado
+                  ? 'El proyectado sigue siempre con la forma de arriba; la condición solo cambia cómo se causa.'
+                  : 'La regla que salga vale para el proyectado y el causado.'}
+              </span>
+            </div>
+
             <p className="text-[11px] text-slate-500">
-              Se revisan en orden y se aplica la <b>primera</b> que se cumpla. Si no se cumple ninguna,
-              va la última.
+              Se revisan en orden y se usa la <b>primera</b> que se cumpla. Si no se cumple ninguna, va la
+              última.
             </p>
 
             {/* Regla 1: la condición principal → lo elegido arriba */}
@@ -780,7 +918,8 @@ export default function PanelRegla({
                 <EditorComparacion valor={bc} onChange={(patch) => setBc((p) => ({ ...p, ...patch }))} />
               </div>
               <p className="pl-1">
-                → <b>{m?.nombre ?? b.metodo}</b> (lo elegido arriba).
+                → Entonces: la forma de arriba (<b>{m?.nombre ?? b.metodo}</b>
+                {m && OP_PIDE_N.includes(m.op) && b.n ? `, ${b.n} meses` : ''}), tal como está.
               </p>
             </div>
 
@@ -804,11 +943,13 @@ export default function PanelRegla({
                   </button>
                 </div>
                 <div className="flex flex-wrap items-end gap-2 pl-1">
-                  <span className="pb-1.5">→</span>
+                  <span className="pb-1.5">→ Entonces:</span>
                   <EditorAlternativa
                     valor={e.regla}
                     opciones={metodosAlternativa}
                     metodos={metodos}
+                    soloCausado={bc.soloCausado}
+                    nombreArriba={m?.nombre ?? b.metodo}
                     onChange={(patch) => setEscalon(k, { regla: { ...e.regla, ...patch } })}
                   />
                 </div>
@@ -834,34 +975,40 @@ export default function PanelRegla({
                 </span>
               </div>
               <div className="flex flex-wrap items-end gap-2 pl-1">
-                <span className="pb-1.5">→</span>
+                <span className="pb-1.5">→ Entonces:</span>
                 <EditorAlternativa
                   valor={bc.sino}
                   opciones={metodosAlternativa}
                   metodos={metodos}
+                  soloCausado={bc.soloCausado}
+                  nombreArriba={m?.nombre ?? b.metodo}
                   onChange={(patch) => setBc((p) => ({ ...p, sino: { ...p.sino, ...patch } }))}
                 />
               </div>
             </div>
 
-            <p className="rounded bg-white px-2 py-1.5 text-[11px] text-slate-500">
-              Hoy:{' '}
-              {(condBorrador ? sujetosUsados(condBorrador) : []).map((s, k) => (
-                <span key={s.sujeto + (s.meses ?? '')}>
-                  {k > 0 && ' · '}
-                  {nombreSujeto(s.sujeto, s.meses)}{' '}
-                  <b className="font-mono">{fmt(montoDeSujeto(s.sujeto, s.meses, montosHoy))}</b>
-                </span>
-              ))}
-              {ramaHoy && (
-                <>
-                  {' '}
-                  → <b className="text-amber-700">va la regla {ramaHoy}</b>
-                </>
-              )}
-              . «Proyectado» y «causado» son los de la regla 1. Se compara con el signo de esta tabla (los
-              ingresos van negativos). La regla que salga vale para el proyectado y el causado.
-            </p>
+            {avisoSigno && (
+              <p className="rounded bg-amber-100 px-2 py-1.5 text-[11px] text-amber-800">
+                Esta cuenta viene en negativo (es un ingreso). Para comparar los montos como se leen, marca{' '}
+                <b>sin signo</b> en la condición.
+              </p>
+            )}
+
+            {condBorrador && ramaHoy && (
+              <div className="space-y-0.5 rounded bg-white px-2 py-1.5 text-[11px] text-slate-600">
+                <p className="font-semibold text-slate-700">Hoy</p>
+                {lineasHoy.map((l, k) => (
+                  <p key={k}>
+                    <span className={l.cumple ? 'text-emerald-600' : 'text-slate-400'}>{l.cumple ? '✓' : '✗'}</span>{' '}
+                    {l.texto.charAt(0).toUpperCase() + l.texto.slice(1)}
+                  </p>
+                ))}
+                <p>
+                  → <b className="text-amber-700">va la regla {ramaHoy}</b>: {efectoHoy}
+                  {bc.soloCausado && ' Solo en el causado: el proyectado no cambia.'}
+                </p>
+              </div>
+            )}
             {erroresCondicion.length > 0 && (
               <ul className="list-disc rounded bg-red-50 py-1.5 pl-6 pr-2 text-[11px] text-red-700">
                 {erroresCondicion.map((e) => (
@@ -1382,7 +1529,7 @@ function EditorComparacion({
           className="rounded border border-slate-200 px-2 py-1.5 text-sm"
           title="Comparar contra un número fijo o contra otro monto (por un factor)"
         >
-          <option value="numero">un número</option>
+          <option value="numero">un número fijo</option>
           <option value="monto">otro monto</option>
         </select>
       )}
@@ -1434,37 +1581,68 @@ function EditorComparacion({
   );
 }
 
-/** Cómo se estima una regla alternativa: método, meses o valor, y causado. */
+/**
+ * Cómo se estima una regla alternativa: la forma (o «la misma de arriba»), meses
+ * o valor, y cómo se causa. Con `soloCausado` la forma queda fija en «la misma»:
+ * el proyectado no cambia, así que solo tiene sentido elegir cómo se causa.
+ */
 function EditorAlternativa({
   valor,
   opciones,
   metodos,
+  soloCausado,
+  nombreArriba,
   onChange,
 }: {
   valor: BorradorAlternativa;
   opciones: Metodo[];
   metodos: Record<string, Metodo>;
+  soloCausado: boolean;
+  /** Nombre de la forma de la regla 1, para «La misma forma de arriba (…)». */
+  nombreArriba: string;
   onChange: (patch: Partial<BorradorAlternativa>) => void;
 }) {
-  const mm = metodos[valor.metodo];
+  const mm = soloCausado ? undefined : metodos[valor.metodo];
   return (
     <>
-      <select
-        value={valor.metodo}
-        onChange={(e) => {
-          const id = e.target.value;
-          // Igual que al elegir el método de la regla 1 (C5): el causado sigue
-          // al método, salvo los que no fijan ninguno.
-          onChange({ metodo: id, valor: '', causado: CAUSADO_DE_METODO[id] ?? valor.causado });
-        }}
-        className="rounded border border-slate-200 px-2 py-1.5 text-sm"
-      >
-        {opciones.map((o) => (
-          <option key={o.id} value={o.id}>
-            {o.nombre}
-          </option>
-        ))}
-      </select>
+      {soloCausado ? (
+        // Solo en el causado: no hay forma que elegir. Se dice qué muestra el
+        // causado en palabras («la misma forma» confundía: parecía que aplicaba
+        // la mediana cuando el causado es el real tal cual).
+        <label className="flex flex-col gap-1">
+          El causado será
+          <select
+            value={valor.causado}
+            onChange={(e) => onChange({ causado: e.target.value as Causado | '' })}
+            className="rounded border border-slate-200 px-2 py-1.5 text-sm"
+          >
+            <option value="">Elegí qué muestra el causado…</option>
+            <option value="real">El real al corte, tal cual (sin ningún cálculo)</option>
+            <option value="calendario">{nombreArriba}, por días de calendario</option>
+            <option value="habiles">{nombreArriba}, por días hábiles</option>
+            <option value="igual">{nombreArriba}, el mes completo</option>
+          </select>
+          <span className="text-[11px] text-slate-500">El proyectado sigue con {nombreArriba}.</span>
+        </label>
+      ) : (
+        <select
+          value={valor.metodo}
+          onChange={(e) => {
+            const id = e.target.value;
+            // Elegir la forma solo SUGIERE su causado (C5) si aún no se eligió
+            // uno: antes lo pisaba y había que volver a elegir «cómo se causa».
+            onChange({ metodo: id, valor: '', causado: valor.causado || (CAUSADO_DE_METODO[id] ?? '') });
+          }}
+          className="rounded border border-slate-200 px-2 py-1.5 text-sm"
+        >
+          <option value={MISMA_FORMA}>La misma forma de arriba ({nombreArriba})</option>
+          {opciones.map((o) => (
+            <option key={o.id} value={o.id}>
+              {o.nombre}
+            </option>
+          ))}
+        </select>
+      )}
       {mm && OP_PIDE_N.includes(mm.op) && (
         <select
           value={valor.n ?? 9}
@@ -1491,21 +1669,23 @@ function EditorAlternativa({
           />
         </label>
       )}
-      <label className="flex flex-col gap-1">
-        Cómo se causa
-        <select
-          value={valor.causado}
-          onChange={(e) => onChange({ causado: e.target.value as Causado | '' })}
-          className="rounded border border-slate-200 px-2 py-1.5 text-sm"
-        >
-          <option value="">Igual que la regla 1</option>
-          {CAUSADOS.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.label}
-            </option>
-          ))}
-        </select>
-      </label>
+      {!soloCausado && (
+        <label className="flex flex-col gap-1">
+          Cómo se causa
+          <select
+            value={valor.causado}
+            onChange={(e) => onChange({ causado: e.target.value as Causado | '' })}
+            className="rounded border border-slate-200 px-2 py-1.5 text-sm"
+          >
+            <option value="">Igual que la forma de arriba</option>
+            {CAUSADOS.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
     </>
   );
 }

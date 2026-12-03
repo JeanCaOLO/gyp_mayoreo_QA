@@ -22,6 +22,10 @@ import {
   fraseCondicion,
   sujetosUsados,
   MESES_DEFECTO,
+  MISMA_FORMA,
+  aplicarRama,
+  esSoloCausado,
+  ramaEnEscenario,
   type CondicionRegla,
 } from './condicion';
 import { prom } from './serie';
@@ -309,7 +313,7 @@ describe('Reglas condicionales · en cascada (regla 1, 2, 3…)', () => {
     );
     expect(txt).toBe(
       `Si el proyectado es mayor que 1.000.000: ${metodos.m_mediana.nombre}; ` +
-        `si no, si el acumulado es menor que 500: ${metodos.m_promedio.nombre}; si no: ${metodos.m_fijo.nombre}`,
+        `si no, si el real al corte es menor que 500: ${metodos.m_promedio.nombre}; si no: ${metodos.m_fijo.nombre}`,
     );
   });
 });
@@ -456,9 +460,9 @@ describe('Reglas condicionales · montos nuevos (2-dic)', () => {
       contra: { sujeto: 'promedio', meses: 3, factor: 1.2 },
       sino: FIJO_5000,
     };
-    expect(fraseCondicion(c)).toBe('el acumulado es mayor o igual que 1,2 × el promedio de 3 meses');
+    expect(fraseCondicion(c)).toBe('el real al corte es mayor o igual que 1,2 × el promedio de 3 meses');
     expect(fraseCondicion({ ...c, contra: { sujeto: 'ultimo', factor: 1 } })).toBe(
-      'el acumulado es mayor o igual que el mes pasado',
+      'el real al corte es mayor o igual que el mes pasado',
     );
   });
 
@@ -475,5 +479,138 @@ describe('Reglas condicionales · montos nuevos (2-dic)', () => {
       { sujeto: 'acumulado', meses: null },
       { sujeto: 'promedio', meses: 3 },
     ]);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Solo en el causado y «la misma forma de arriba» (3-dic-2026). Pedido de
+// Control: «si el real al corte ya supera el causado, el causado es el real;
+// el proyectado no se toca».
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('Reglas condicionales · solo en el causado (3-dic)', () => {
+  const corte = { diaDelCorte: 7, diasDelMes: 31 };
+  // Gastos Varios causado por calendario: el causado es 7/31 del proyectado.
+  const gvCalendario = reglas.map((r, j) => (j === iGV ? { ...r, causado: 'calendario' as const } : r));
+  const sinCond = calcularEscenarios({ ...base, ...corte, reglas: gvCalendario });
+  const acum = reglas[iGV].acum;
+  /** «El causado nunca por debajo del real», con un factor para forzar la rama. */
+  const causadoMinimoReal = (factor: number): CondicionRegla => ({
+    sujeto: 'acumulado', operador: '<', valor: 0,
+    contra: { sujeto: 'causado', factor },
+    sino: { metodo: MISMA_FORMA, valor: null, n: null, causado: 'real' },
+    aplica: 'causado',
+  });
+  const correr = (c: CondicionRegla) =>
+    calcularEscenarios({
+      ...base, ...corte,
+      reglas: gvCalendario.map((r, j) => (j === iGV ? { ...r, condicion: c } : r)),
+    });
+
+  it('precondición: la cuenta tiene real al corte y su causado por calendario es menor que el proyectado', () => {
+    expect(acum).toBeGreaterThan(0);
+    expect(sinCond.causado.val[iGV]).toBeLessThan(sinCond.proyeccion.val[iGV]);
+  });
+
+  it('si el real NO es menor que el causado → regla 2: causado = real, proyectado intacto', () => {
+    // factor 0: «real < 0 × causado» no se cumple con real positivo.
+    const res = correr(causadoMinimoReal(0));
+    expect(res.condiciones?.[iGV]?.rama).toBe(2);
+    expect(res.condiciones?.[iGV]?.soloCausado).toBe(true);
+    expect(res.causado.val[iGV]).toBe(acum);
+    expect(res.proyeccion.val[iGV]).toBe(sinCond.proyeccion.val[iGV]);
+  });
+
+  it('si el real es menor que el causado → regla 1: todo igual que sin condición', () => {
+    // factor 1000: el real seguro es menor que 1000 × causado.
+    const res = correr(causadoMinimoReal(1000));
+    expect(res.condiciones?.[iGV]?.rama).toBe(1);
+    expect(res.causado.val[iGV]).toBe(sinCond.causado.val[iGV]);
+    expect(res.proyeccion.val[iGV]).toBe(sinCond.proyeccion.val[iGV]);
+  });
+
+  it('el resto de las reglas no se mueve en ninguno de los dos escenarios', () => {
+    const res = correr(causadoMinimoReal(0));
+    reglas.forEach((_, j) => {
+      if (j === iGV) return;
+      expect(res.proyeccion.val[j]).toBe(sinCond.proyeccion.val[j]);
+    });
+  });
+
+  it('con «solo causado» y otra forma, el proyectado sigue con la regla 1 y el causado cambia', () => {
+    const c: CondicionRegla = { sujeto: 'proyectado', operador: '<', valor: 0, sino: FIJO_5000, aplica: 'causado' };
+    const res = correr(c);
+    expect(res.condiciones?.[iGV]?.rama).toBe(2);
+    expect(res.proyeccion.val[iGV]).toBe(sinCond.proyeccion.val[iGV]);
+    expect(res.causado.val[iGV]).toBeCloseTo((5000 * 7) / 31, 6);
+  });
+
+  it('sin `aplica` sigue valiendo para los dos escenarios (lo guardado antes del 3-dic)', () => {
+    const c: CondicionRegla = { sujeto: 'proyectado', operador: '<', valor: 0, sino: FIJO_5000 };
+    const res = correr(c);
+    expect(res.proyeccion.val[iGV]).toBe(5000);
+    expect(res.condiciones?.[iGV]?.soloCausado).toBeUndefined();
+  });
+
+  it('ramaEnEscenario: el proyectado de una «solo causado» va con la regla 1', () => {
+    expect(ramaEnEscenario(null, 'CAUSADO')).toBe(1);
+    expect(ramaEnEscenario({ rama: 2, monto: 0, cumple: false, soloCausado: true }, 'PROYECCION')).toBe(1);
+    expect(ramaEnEscenario({ rama: 2, monto: 0, cumple: false, soloCausado: true }, 'CAUSADO')).toBe(2);
+    expect(ramaEnEscenario({ rama: 2, monto: 0, cumple: false }, 'PROYECCION')).toBe(2);
+  });
+});
+
+describe('Reglas condicionales · la misma forma de arriba (3-dic)', () => {
+  it('aplicarRama conserva método, meses y valor, y toma solo el causado', () => {
+    const r: Regla = {
+      ...reglas[iGV], metodo: 'm_mediana', n: 6, valor: null, causado: 'calendario',
+      condicion: { sujeto: 'acumulado', operador: '>', valor: 0, sino: { metodo: MISMA_FORMA, valor: null, n: null, causado: 'real' } },
+    };
+    const r2 = aplicarRama(r, 2);
+    expect(r2.metodo).toBe('m_mediana');
+    expect(r2.n).toBe(6);
+    expect(r2.causado).toBe('real');
+    expect(r2.condicion).toBeUndefined();
+  });
+
+  it('en «los dos escenarios» también: el proyectado no cambia porque la forma es la misma', () => {
+    const c: CondicionRegla = {
+      sujeto: 'acumulado', operador: '<', valor: 0,
+      sino: { metodo: MISMA_FORMA, valor: null, n: null, causado: 'real' },
+    };
+    const res = calcularEscenarios({ ...base, reglas: conCondicion(iGV, c) });
+    expect(res.condiciones?.[iGV]?.rama).toBe(2);
+    expect(res.proyeccion.val[iGV]).toBe(sinCondicion.proyeccion.val[iGV]);
+    expect(res.causado.val[iGV]).toBe(reglas[iGV].acum);
+  });
+
+  it('se lee de la base y se valida: sin «cómo se causa» no cambia nada y no deja guardar', () => {
+    const crudo = {
+      sujeto: 'acumulado', operador: '<', valor: 0, contra: { sujeto: 'causado', factor: 1 },
+      sino: { metodo: MISMA_FORMA, valor: null, n: null, causado: 'real' }, aplica: 'causado',
+    };
+    const c = normalizarCondicion(crudo)!;
+    expect(c.sino.metodo).toBe(MISMA_FORMA);
+    expect(esSoloCausado(c)).toBe(true);
+    expect(validarCondicion(c, metodos)).toEqual([]);
+    const sinCausa = { ...c, sino: { metodo: MISMA_FORMA, valor: null, n: null } };
+    expect(validarCondicion(sinCausa, metodos)).toHaveLength(1);
+  });
+
+  it('un `aplica` desconocido se lee como «los dos escenarios»', () => {
+    const c = normalizarCondicion({ sujeto: 'acumulado', operador: '>', valor: 0, sino: FIJO_5000, aplica: 'raro' })!;
+    expect(c.aplica).toBeUndefined();
+    expect(esSoloCausado(c)).toBe(false);
+  });
+
+  it('la frase lo dice en palabras', () => {
+    const c: CondicionRegla = {
+      sujeto: 'acumulado', operador: '<', valor: 0, contra: { sujeto: 'causado', factor: 1 },
+      sino: { metodo: MISMA_FORMA, valor: null, n: null, causado: 'real' }, aplica: 'causado',
+    };
+    expect(describirCondicion(c, 'm_mediana', metodos)).toBe(
+      `Si el real al corte es menor que el causado: ${metodos.m_mediana.nombre}; ` +
+        'si no: causado el real al corte (sin cálculo) (solo en el causado)',
+    );
   });
 });
