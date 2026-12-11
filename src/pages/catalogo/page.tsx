@@ -29,6 +29,8 @@ import { NO_DEFINIDO, departamentoDe, descripcionDe } from '@/pages/configuracio
 import type { HomologacionCC } from '@/types';
 
 const PAGE_SIZE = 50;
+/** Tope de filas de la «Búsqueda completa en BD». Los filtros se aplican después del tope. */
+const BUSQUEDA_LIMITE = 500;
 
 /**
  * Departamento y descripción del centro de costo de la cuenta, leídos de la
@@ -168,13 +170,9 @@ export default function CatalogoPage() {
     [homologaciones],
   );
 
-  const filtered = useMemo(() => {
-    return items.filter((item) => {
-      const matchesSearch =
-        !search ||
-        item.cuenta.toLowerCase().includes(search.toLowerCase()) ||
-        item.descripcion.toLowerCase().includes(search.toLowerCase()) ||
-        (item.clasificacion && item.clasificacion.toLowerCase().includes(search.toLowerCase()));
+  // Los filtros de los combos (todo menos el texto). Se aplican igual a la lista cargada
+  // y a los resultados de «Búsqueda completa en BD», que antes los ignoraban.
+  const pasaFiltros = useCallback((item: CatalogoItem) => {
       const matchesClas = !filtroClasificacion || item.clasificacion === filtroClasificacion;
       const matchesClas1 = !filtroClasificacion1 || item.clasificacion_1 === filtroClasificacion1;
       const matchesClas2 = !filtroClasificacion2 || item.clasificacion_2 === filtroClasificacion2;
@@ -189,9 +187,26 @@ export default function CatalogoPage() {
       const matchesCentroCosto = !filtroCentroCosto || item.centro_costo_id === filtroCentroCosto;
       const matchesDepartamento = !filtroDepartamento || !homologacionDisponible
         || departamentoDe(homologacionMap, item.centro_costo_id, item.compania_id) === filtroDepartamento;
-      return matchesSearch && matchesClas && matchesClas1 && matchesClas2 && matchesCom && matchesEstado && matchesOrganizacion && matchesPais && matchesCompania && matchesCentroCosto && matchesDepartamento;
+      return matchesClas && matchesClas1 && matchesClas2 && matchesCom && matchesEstado && matchesOrganizacion && matchesPais && matchesCompania && matchesCentroCosto && matchesDepartamento;
+  }, [filtroClasificacion, filtroClasificacion1, filtroClasificacion2, filtroComercializadora, filtroEstado, filtroOrganizacion, filtroPais, filtroCompania, filtroCentroCosto, filtroDepartamento, homologacionMap, homologacionDisponible]);
+
+  const filtered = useMemo(() => {
+    const texto = search.toLowerCase();
+    return items.filter((item) => {
+      const matchesSearch =
+        !search ||
+        item.cuenta.toLowerCase().includes(texto) ||
+        item.descripcion.toLowerCase().includes(texto) ||
+        (item.clasificacion && item.clasificacion.toLowerCase().includes(texto));
+      return matchesSearch && pasaFiltros(item);
     });
-  }, [items, search, filtroClasificacion, filtroClasificacion1, filtroClasificacion2, filtroComercializadora, filtroEstado, filtroOrganizacion, filtroPais, filtroCompania, filtroCentroCosto, filtroDepartamento, homologacionMap, homologacionDisponible]);
+  }, [items, search, pasaFiltros]);
+
+  // Resultados de la búsqueda en BD con los mismos filtros. null = no hay búsqueda activa.
+  const searchFiltrados = useMemo(
+    () => (searchResults === null ? null : searchResults.filter(pasaFiltros)),
+    [searchResults, pasaFiltros],
+  );
 
   const totalPages = Math.ceil(filtered.length / PAGE_SIZE);
   const paginated = filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
@@ -818,7 +833,7 @@ export default function CatalogoPage() {
           .select('*')
           .or(`cuenta.ilike.%${term}%,descripcion.ilike.%${term}%,clasificacion.ilike.%${term}%`)
           .order('cuenta', { ascending: true })
-          .limit(500);
+          .limit(BUSQUEDA_LIMITE);
         if (error) {
           console.error('Search error:', error);
           setSearchResults([]);
@@ -1062,10 +1077,14 @@ export default function CatalogoPage() {
         </div>
 
         {/* Indicador de resultados de búsqueda */}
-        {search && search.trim() && searchResults !== null && !searchLoading && (
+        {search && search.trim() && searchResults !== null && searchFiltrados !== null && !searchLoading && (
           <div className="flex items-center gap-2 text-sm">
             <span className="text-slate-500">
-              <strong className="text-slate-900">{searchResults.length}</strong> resultado{searchResults.length !== 1 ? 's' : ''} para "<span className="text-slate-700">{search}</span>"
+              <strong className="text-slate-900">{searchFiltrados.length}</strong>
+              {searchFiltrados.length !== searchResults.length && <> de {searchResults.length}</>}
+              {' '}resultado{searchResults.length !== 1 ? 's' : ''} para "<span className="text-slate-700">{search}</span>"
+              {searchFiltrados.length !== searchResults.length && <> con los filtros</>}
+              {searchResults.length >= BUSQUEDA_LIMITE && <> (la búsqueda trae los primeros {BUSQUEDA_LIMITE}: afiná el texto)</>}
             </span>
             <span className="text-xs text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full">Búsqueda completa en BD</span>
             <button
@@ -1155,15 +1174,19 @@ export default function CatalogoPage() {
                     </div>
                   </td>
                 </tr>
-              ) : search && search.trim() && searchResults !== null && searchResults.length === 0 ? (
+              ) : search && search.trim() && searchResults !== null && searchFiltrados !== null && searchFiltrados.length === 0 ? (
                 <tr>
                   <td colSpan={canWrite ? 23 : 22} className="py-12 text-center">
                     <div className="flex flex-col items-center gap-3">
                       <div className="w-12 h-12 rounded-full bg-amber-100 flex items-center justify-center">
                         <i className="ri-search-line text-amber-500 text-xl"></i>
                       </div>
-                      <p className="text-sm font-medium text-slate-700">Sin resultados para "{search}"</p>
-                      <p className="text-xs text-slate-500">Intentá con otro término o revisá que la cuenta exista en la base</p>
+                      <p className="text-sm font-medium text-slate-700">Sin resultados para "{search}"{searchResults.length > 0 && ' con los filtros elegidos'}</p>
+                      <p className="text-xs text-slate-500">
+                        {searchResults.length > 0
+                          ? `La búsqueda encontró ${searchResults.length}, pero ninguna pasa los filtros. Cambiá o quitá los filtros.`
+                          : 'Intentá con otro término o revisá que la cuenta exista en la base'}
+                      </p>
                       <button
                         onClick={() => setSearch('')}
                         className="rounded-lg px-4 py-2 text-sm font-medium bg-slate-100 text-slate-600 hover:bg-slate-200 transition-colors"
@@ -1173,8 +1196,8 @@ export default function CatalogoPage() {
                     </div>
                   </td>
                 </tr>
-              ) : search && search.trim() && searchResults !== null ? (
-                searchResults.map((item) => (
+              ) : search && search.trim() && searchFiltrados !== null ? (
+                searchFiltrados.map((item) => (
                   <tr key={item.id} className="border-b border-slate-100 hover:bg-slate-50">
                     <td className="py-3 pr-4 text-slate-900 whitespace-nowrap">{item.linea ?? '-'}</td>
                     <td className="py-3 pr-4 text-slate-900 whitespace-nowrap">{item.grupo ?? '-'}</td>
