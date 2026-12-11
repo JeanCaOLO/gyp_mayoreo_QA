@@ -57,7 +57,7 @@
 - Filtros: compañía, departamento, texto y «solo No definido».
 - Se puede agregar y editar, pero no borrar.
 - Se puede exportar a Excel e importar un Excel, que actualiza o agrega por empresa y código, con confirmación previa. Acepta también el Excel original de negocio.
-- Solo pueden escribir los usuarios con permiso de edición.
+- La escritura está atada al permiso de edición. Hoy todos lo tienen: `AuthContext` fija `canEdit = true`.
 - Si la tabla no existe, sale un aviso ámbar y el resto del aplicativo sigue funcionando.
 
 **Configuración → Centros de Costo (importador)**
@@ -536,6 +536,8 @@ Despliega **desde el commit `682eee9`**, nunca desde una carpeta de trabajo.
 - En QA, `public.proyeccion_disparar_corrida()` tiene fija la URL de productivo. Hoy no se usa.
 - En QA, `centros_costos` solo tiene políticas de `SELECT` e `INSERT`: editar o borrar un centro desde Configuración no hace nada. En productivo no está comprobado.
 - `centros_costos` tiene la empresa y el país mal asignados en muchos centros, y dos códigos repetidos. Se limpia en otra tarea.
+- En el Catálogo, con texto en el buscador («Búsqueda completa en BD»), la tabla ignora todos los filtros, incluido el nuevo de departamento. Ya pasaba antes con los demás filtros.
+- `AuthContext` da permiso de edición a todos los usuarios («sin restricción de roles»).
 
 ## Pendientes y contradicciones abiertas
 
@@ -545,14 +547,15 @@ Ya se corrigieron en este mismo commit:
 - la ruta de la pantalla en `LEEME-JEAN.md`;
 - el estado y la base del documento de diseño.
 
+Ya probado: el frontend de homologación contra QA, el 11-dic de 19:19 a 19:22 UTC (sección 11 de su `BITACORA-QA.md`). Se revirtió con 0 diferencias.
+
 Siguen abiertas:
-1. **La prueba del frontend de homologación en QA** (editar, verla en el catálogo, importar y exportar) sigue **pendiente de confirmar**. El mensaje de `682eee9` dice «Probado en QA», pero eso solo vale para la base de datos.
-2. **Productivo no tiene etiqueta.** No existe ninguna `prod-*`, tampoco `prod-2026-11-27`. Falta confirmar que productivo esté en `1f1eb5d`, incluidas `regla_condicional` y `catalogo_conversion`. Esta última tampoco figura en `APLICAR-EN-PRODUCTIVO.md`.
-3. **Un comentario en `src/pages/proyeccion-gyp/page.tsx:1020`** dice «el proyectado ya usó nuestra fórmula donde faltó», pero el código pone la venta en 0. Solo afecta al comentario, no a lo que se calcula.
-4. **El comentario de la línea 9 de `carga_inicial.sql`** dice que los ids son distintos. Hoy coinciden, y no afecta porque la carga cruza por nombre y código.
-5. **`LEEME-YAM.md` lleva el nombre de Yam** porque lo impone el revisor de paquetes. Su paso 5, importar el notebook en Fabric, ya está hecho.
-6. **El `out/` de `main`** no se regenera en el repo. El build se hace desde `682eee9`.
-7. **El documento de diseño** (`2026-12-venta-sim-y-homologacion-cc.md`) conserva su SQL de diseño, que no es el que se corre. El SQL bueno es el de los paquetes.
+1. **Productivo no tiene etiqueta.** No existe ninguna `prod-*`, tampoco `prod-2026-11-27`. Falta confirmar que productivo esté en `1f1eb5d`, incluidas `regla_condicional` y `catalogo_conversion`. Esta última tampoco figura en `APLICAR-EN-PRODUCTIVO.md`.
+2. **Un comentario en `src/pages/proyeccion-gyp/page.tsx:1020`** dice «el proyectado ya usó nuestra fórmula donde faltó», pero el código pone la venta en 0. Solo afecta al comentario, no a lo que se calcula.
+3. **El comentario de la línea 9 de `carga_inicial.sql`** dice que los ids son distintos. Hoy coinciden, y no afecta porque la carga cruza por nombre y código.
+4. **`LEEME-YAM.md` lleva el nombre de Yam** porque lo impone el revisor de paquetes. Su paso 5, importar el notebook en Fabric, ya está hecho.
+5. **El `out/` de `main`** no se regenera en el repo. El build se hace desde `682eee9`.
+6. **El documento de diseño** (`2026-12-venta-sim-y-homologacion-cc.md`) conserva su SQL de diseño, que no es el que se corre. El SQL bueno es el de los paquetes.
 
 ## Al terminar
 

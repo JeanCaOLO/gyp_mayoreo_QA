@@ -306,9 +306,9 @@ Si el `delete` falla porque alguien ya usó un centro nuevo, primero hay que rea
 - [x] QA: paso 2 (bundle, `corrida-programada` v10) + corrida manual. La venta publicada = SIM (dif 0,00 en las 5 empresas), el causado tiene 0 filas cambiadas y `proyeccion_corrida.mensaje` dice la fuente. También se probaron el SIM vacío (Venta 0 + aviso) y el atrasado (conserva + aviso). Ver `supabase/paquetes/20261204141429_venta_proyectada_sim/BITACORA-QA.md`.
 - [x] QA: paso 3 + políticas (las de `catalogo_gyp`). Aplicado el 2026-12-11 a las 15:24 UTC; ver `supabase/paquetes/20261211151421_centro_costo_homologacion/BITACORA-QA.md`.
 - [x] QA: paso 4 → aserciones OK; 335 homologaciones (35 «No definido»), 34 centros nuevos; catálogo con 0 diferencias. **Rollback ejecutado** (15:44, QA idéntico a la foto previa) y reaplicado con los mismos conteos.
-- [ ] QA: front local → editar una descripción en Configuración y verla en el catálogo; alta de una cuenta eligiendo por descripción.
+- [x] QA: front local (19:19–19:22 UTC) → editar, verlo en el catálogo, filtro por departamento, exportar catálogo y plantilla, importar 2 filas, importador de centros con «Descripción» (no escribe) y alta de cuenta eligiendo por descripción. Todo revertido: 0 diferencias. Ver la sección 11 de la bitácora de la homologación.
 - [x] Compuertas del aplicativo (Vitest, tipos, lint) sin regresión contra `main`: pruebas 213 → 271 (+17 venta SIM, +41 homologación, con paridad 300/300 contra el generador de la carga), tipos 14 = 14 (todos en archivos no tocados), lint 17 = 17. Revisión `revisor-app` sin hallazgos graves; sus puntos medios ya están corregidos (sin tabla no se muestra «No definido» falso, un refetch fallido no borra la pantalla, edición solo con permiso, código repetido homologado en todos sus ids).
-- [ ] Fabric (QA): Combinadas `_nuevo` = `_v2`; `validar-contratos` y `chequeo-salud` en verde.
+- [x] Fabric, con tablas `_nuevo`: Combinadas `_nuevo` = `_v2` y 0 diferencias en todas las columnas anteriores; ruta tolerante OK; `validar-contratos` OK. `chequeo-salud` queda para después del pase, porque lee productivo.
 
 ## Pendiente fuera de este pase
 - `centros_costos` tiene empresa y país mal asignados (433/437 COFERSA, 435 Venezuela) y dos códigos repetidos. Se limpia en otra tarea con su propio plan, porque lo usan 9 tablas.

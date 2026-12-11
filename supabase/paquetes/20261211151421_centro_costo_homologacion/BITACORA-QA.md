@@ -70,5 +70,17 @@ La llave Combinada no se movió.
 - Los conteos coinciden con la primera aplicación.
 - Los 34 centros nuevos reciben `id` nuevos, que es lo esperado: los genera `gen_random_uuid()` y nada más los referencia.
 
-## Pendiente en QA
-- Probar el front: editar una descripción, ver el catálogo, importar y exportar.
+## 11 · Prueba del front contra QA (2026-12-11, 19:19–19:22 UTC)
+Front local de la rama (`npm run dev`, `.env` de QA), manejado con Edge y un usuario con sesión. Objetivo: BEVAL `01.01.091.01` («091 — Ventas» / «Ventas»).
+
+1. **Configuración → Ubicación → Homologación**: 335 registros, 35 «No definido», 335 filas; se ven Importar y Agregar, y no sale el aviso ámbar.
+2. **Editar**: se escribió `01.01.091.01 prueba   edición claude`. La vista previa mostró «Prueba Edición Claude» (sin el código, espacios juntos, tipo título). Al Actualizar, QA quedó con esa descripción (`updated_at` 19:19:41).
+3. **Catálogo**: la cuenta `7.1.3.19.1.001` de BEVAL en ese centro muestra Departamento «091 — Ventas» y Descripción CC «Prueba Edición Claude». Sin texto en el buscador, el filtro «091 — Ventas» deja 892 de 8.770 cuentas, todas de ese departamento. «Exportar Catálogo» trae 8.770 filas con «Departamento CC» y «Descripcion CC», y ninguna vacía.
+4. **Exportar / Plantilla**: hojas «Homologacion» e «Instrucciones», 335 filas, encabezado Departamento | Empresa | Código | Descripción. Se importó un archivo de 2 filas (la de BEVAL cambiada a «Ventas Importada Prueba» y una de FEBECA sin cambios). El resumen dijo «Se crearán o reemplazarán 2 homologaciones» y QA quedó con el valor importado.
+5. **Importador de centros** con encabezado «Descripción»: avisó «Nada para importar… las columnas deben llamarse «Codigo» y «Nombre»». El nombre del centro no cambió y siguen siendo 471 centros.
+6. **Alta de cuenta** (se canceló sin guardar): con BEVAL y «091» en el buscador, el selector lista 18 centros como «01.01.091.01 — Ventas Importada Prueba · 091 — Ventas» y la pista dice «Departamento: 091 — Ventas · …».
+7. **Vuelta atrás** desde la pantalla: la descripción volvió a «Ventas». Contra la foto reaplicada: 335 homologaciones con sus valores; catálogo 8.770 y centros 471, **0 diferencias**. Solo cambió `updated_at` en las 2 filas tocadas.
+
+**Hallazgos que ya estaban en `main`** (no son de este cambio):
+- Con texto en el buscador del Catálogo («Búsqueda completa en BD») la tabla muestra los resultados **sin aplicar ningún filtro**, ni el de departamento ni los de compañía o clasificación.
+- `AuthContext` fija `canEdit = true` para todos («sin restricción de roles»): la restricción por permiso de la pestaña no restringe nada mientras eso siga así.
