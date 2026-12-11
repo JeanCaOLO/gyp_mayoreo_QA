@@ -1,8 +1,8 @@
 # Pase a productivo: venta proyectada del SIM y homologación de centros de costo
 
 > **Para:** Jean, que aplica en productivo (`laiiyfjxfvilupiccosf`).
-> **Estado:** PLAN. Todavía no está aplicado en QA. El SQL de este documento es la versión de diseño; al probarlo en QA se congela en los paquetes de `supabase/paquetes/` (migración, rollback, verificación, `BITACORA-QA.md` y LEEME). Lo que corras en productivo es **exactamente** lo que se corrió en QA, en el mismo orden.
-> **Base:** `main` (`1f1eb5d`). Productivo está en `prod-2026-11-27` (`092e8f1`). Lo que haya en la carpeta sin commit **no entra**.
+> **Estado:** aplicado y probado en QA el 11-dic-2026; en `main` desde `682eee9`. El SQL de este documento es la **versión de diseño**: el que se corre es el de los paquetes de `supabase/paquetes/` (migración, carga, rollback, verificación, `BITACORA-QA.md` y LEEME), que es exactamente lo que se corrió en QA. El paso a paso del pase está en [`PROXIMO-PASE.md`](PROXIMO-PASE.md).
+> **Base:** `main` (`1f1eb5d`). Productivo está en `1f1eb5d` (sin etiqueta todavía). Lo que haya en la carpeta sin commit **no entra**.
 > **Contraparte de Fabric:** `Agent GYP Fabric/docs/planes/2026-12-11-notebooks-venta-sim-y-homologacion-cc.md` (lo hace el equipo Fabric).
 
 ## Resumen del pase
@@ -162,7 +162,7 @@ order by 1, 2;
 - pone "No definido" en las cuentas cuyo centro no está en el Excel (34 pares compañía-centro en QA, 1.903 cuentas: sobre todo los "sin centro" `00.00.000.00`, `0-00-00`, `00-00-00` y los códigos `.00`).
 
 **Cómo:**
-- **Cruza por nombre de compañía y código, nunca por id**, porque los ids de QA y de productivo son distintos.
+- **Cruza por nombre de compañía y código, nunca por id**, para no depender de los ids (hoy coinciden entre QA y productivo, pero nada lo garantiza).
 - Todo va en **una transacción con aserciones**: si algo no cuadra, aborta y no queda nada a medias.
 
 **Las descripciones van normalizadas** (decisión del 2026-12-11):

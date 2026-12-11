@@ -63,13 +63,46 @@ Productivo ya tenía reglas editadas: los «29/14/11/9/6 cambios» del documento
 no aplican aquí, pero el estado final es el mismo del documento. La query para
 volver atrás está en el encabezado del archivo.
 
+## 24-nov-2026 · Reglas condicionales: la columna `condicion` (migración)
+
+**Va antes que todo lo del 3-dic.** En el SQL Editor de productivo, correr completo
+`20261124130000_regla_condicional.sql`. Agrega `proyeccion_regla.condicion` (jsonb,
+nula), un `check` y reemplaza `clonar_reglas` para que el mes nuevo copie la
+condición. No mueve cifras y se puede correr dos veces.
+
+> Esta sección faltaba: hasta el 7-dic, esta guía solo decía «sin migración» (lo del
+> 3-dic) y omitía la columna del 24-nov.
+
 ## 3-dic-2026 · Reglas condicionales «solo en el causado»
 
-Sin migración. Solo hay que volver a pegar `supabase/dashboard/corrida-programada.ts`
+Sin migración **adicional** (requiere la del 24-nov, arriba). Solo hay que volver a pegar `supabase/dashboard/corrida-programada.ts`
 en la Edge Function `corrida-programada` (Dashboard → Edge Functions), junto con el
 despliegue del frontend y **antes** de que Control guarde condiciones nuevas. La
 función vieja no conoce «la misma forma de arriba» (`igual_regla1`): esa cuenta
 saldría en **0** en lo publicado. Detalle en `17-reglas-condicionales-24-nov-2026.md`.
+
+## 11-dic-2026 · Venta proyectada del SIM y homologación de centros de costo
+
+Dos migraciones, cada una en su propia transacción y ya probadas en QA (el rollback
+de la homologación también se ejecutó y se reaplicó). Todo sale del commit `682eee9`.
+En orden:
+
+1. `20261204141429_venta_proyectada_sim.sql`: agrega 3 columnas a
+   `proyeccion_parametro`. No mueve cifras.
+2. **Puerta:** antes de este paso, esperar a que el notebook de Fabric escriba la venta
+   del SIM (consulta 2 de su `verificacion.sql`: las 5 empresas con valor, Prisma en
+   NULL). Con las columnas vacías, la función y el front nuevos publican la Venta en
+   **0**. Después, volver a pegar `supabase/dashboard/corrida-programada.ts` en la Edge
+   Function `corrida-programada`.
+3. `20261211151421_centro_costo_homologacion.sql` y después, en otra corrida,
+   `supabase/paquetes/20261211151421_centro_costo_homologacion/carga_inicial.sql`.
+   La carga crea los centros que faltan y **no cambia** el catálogo ni los centros
+   que ya existen. Si algo no cuadra, aborta sola.
+4. Publicar el frontend generado desde `682eee9`.
+
+Cada paquete trae su rollback, su verificación y su bitácora de QA en
+`supabase/paquetes/`. El paso a paso completo está en
+[`docs/pases-productivo/PROXIMO-PASE.md`](../../docs/pases-productivo/PROXIMO-PASE.md).
 
 ## Comprobaciones (las hace Claude con la anon key)
 

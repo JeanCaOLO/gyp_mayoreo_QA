@@ -8,7 +8,7 @@
 - No modifica `catalogo_gyp` ni ningún centro existente.
 
 ## Por qué
-- Negocio quiere ver y editar en Configuración → Ubicación → Centros de Costo el departamento y la descripción de cada centro, y verlos en el Catálogo.
+- Negocio quiere ver y editar en Configuración → Ubicación → Homologación el departamento y la descripción de cada centro, y verlos en el Catálogo.
 - No se guardan en `centros_costos` porque:
   - **`nombre` forma la llave Combinada** que cruza mayor, catálogo y presupuesto;
   - el mismo código significa cosas distintas en cada compañía;
@@ -28,7 +28,7 @@
 ## Cómo comprobarlo
 - `verificacion.sql`: existen las 2 tablas; hay 2 políticas; ninguna cuenta queda sin homologación (consulta 5 = 0); los centros creados se cuentan en la consulta 4.
 - En QA dio 335 homologaciones, 35 «No definido» y 34 centros nuevos. En productivo los números pueden ser otros, porque el catálogo no es idéntico.
-- En el aplicativo: el Catálogo muestra las columnas Departamento y Descripción del centro, y Configuración → Centros de Costo permite editarlas.
+- En el aplicativo: el Catálogo muestra las columnas Departamento y Descripción del centro, y Configuración → Ubicación → Homologación permite editarlas.
 
 ## Si algo sale mal
 - Correr `rollback.sql`. Borra las dos tablas y **solo** los centros que creó la carga.

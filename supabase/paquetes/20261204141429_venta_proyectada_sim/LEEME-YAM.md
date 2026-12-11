@@ -39,6 +39,8 @@ Antes de la migración, cuando la columna todavía no existe, se sigue usando la
 
 Los pasos 3 a 5 son **seguros en cualquier orden**. El código lee `select('*')` y, sin las columnas o sin dato, usa la fórmula de siempre. El notebook revisa si las columnas existen antes de escribirlas.
 
+**Excepción: columnas que existen pero están vacías.** Entre el paso 1 y la primera escritura del notebook, `venta_proyectada_sim` está en NULL y la función y el front nuevos publican la **Venta en 0** (y en 0 lo que depende de ella). Lo mismo para un mes que el notebook no escribió (p. ej. republicar un mes pasado). Por eso: aplicar el paso 1, esperar la siguiente corrida diaria de Fabric, confirmar con la consulta 2 que las 5 empresas tienen valor (Prisma va en NULL) y **después** los pasos 3 y 4. Mientras tanto, nadie publica desde la pantalla.
+
 **Estado en QA:** aplicado el 2026-12-11. Incluye la migración, el bundle desplegado (v10), la corrida manual con venta = SIM (diferencia 0,00) y el causado sin cambios. También se probaron el SIM vacío y el SIM atrasado. Detalle en [`BITACORA-QA.md`](BITACORA-QA.md).
 
 ## Cómo comprobarlo
