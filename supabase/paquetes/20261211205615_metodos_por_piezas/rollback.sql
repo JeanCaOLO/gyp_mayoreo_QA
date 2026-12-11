@@ -6,6 +6,12 @@ begin;
 
 do $$
 begin
+  if exists (select 1 from public.proyeccion_regla r
+             where coalesce(r.eliminada, false) = false
+               and (r.metodo = 'm_venta_mes'
+                    or r.metodo in (select id from public.proyeccion_metodo where operacion = 'proporcion_venta_mes'))) then
+    raise exception 'Hay reglas con el método «Proporción de la venta en el mes». Cámbiales el método en la pantalla (Reglas) antes del rollback.';
+  end if;
   if exists (select 1 from public.proyeccion_metodo where operacion = 'proporcion_venta_mes') then
     raise exception 'Hay métodos con operacion = proporcion_venta_mes (p. ej. m_venta_mes). Cambia el método de las reglas que lo usan y bórralo antes del rollback.';
   end if;

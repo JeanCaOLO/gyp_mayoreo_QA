@@ -81,24 +81,32 @@ despliegue del frontend y **antes** de que Control guarde condiciones nuevas. La
 función vieja no conoce «la misma forma de arriba» (`igual_regla1`): esa cuenta
 saldría en **0** en lo publicado. Detalle en `17-reglas-condicionales-24-nov-2026.md`.
 
-## 11-dic-2026 · Venta proyectada del SIM y homologación de centros de costo
+## 11-dic-2026 · Venta del SIM, Venta Proyectada SIM/Mayor, métodos por piezas y homologación de centros de costo
 
-Dos migraciones, cada una en su propia transacción y ya probadas en QA (el rollback
-de la homologación también se ejecutó y se reaplicó). Todo sale del commit `45c45db`.
+Cuatro migraciones, cada una en su propia transacción y ya probadas en QA (el rollback
+de la homologación también se ejecutó y se reaplicó). Todo sale del commit `3781c69`.
+Antes de empezar, las comprobaciones de solo lectura del paso 0 de `PROXIMO-PASE.md`.
 En orden:
 
 1. `20261204141429_venta_proyectada_sim.sql`: agrega 3 columnas a
    `proyeccion_parametro`. No mueve cifras.
-2. **Puerta:** antes de este paso, esperar a que el notebook de Fabric escriba la venta
-   del SIM (consulta 2 de su `verificacion.sql`: las 5 empresas con valor, Prisma en
-   NULL). Con las columnas vacías, la función y el front nuevos publican la Venta en
-   **0**. Después, volver a pegar `supabase/dashboard/corrida-programada.ts` en la Edge
-   Function `corrida-programada`.
-3. `20261211151421_centro_costo_homologacion.sql` y después, en otra corrida,
+2. `20261211151421_centro_costo_homologacion.sql` y después, en otra corrida,
    `supabase/paquetes/20261211151421_centro_costo_homologacion/carga_inicial.sql`.
    La carga crea los centros que faltan y **no cambia** el catálogo ni los centros
    que ya existen. Si algo no cuadra, aborta sola.
-4. Publicar el frontend generado desde `45c45db`.
+3. `20261211201641_fuente_venta_proyectada.sql`: agrega `proyeccion_config.fuente_venta`
+   (`'sim'` por defecto; Control puede elegir `'mayor'` en Parámetros). No mueve cifras.
+4. `20261211205615_metodos_por_piezas.sql`: agrega `proyeccion_metodo.pasos` y el
+   método `proporcion_venta_mes` a la restricción. **Antes**, correr la consulta 0 de su
+   `verificacion.sql`: si productivo ya tiene reglas con fórmula propia, avisar a Eric
+   antes de seguir (pueden cambiar de turno o de causado). No mueve cifras.
+5. **Puerta:** esperar a que el notebook de Fabric escriba la venta del SIM (consulta 2
+   del `verificacion.sql` de `20261204141429`: las 5 empresas con valor, Prisma en
+   NULL). Con las columnas vacías, la función y el front nuevos publican la Venta en
+   **0**.
+6. Respaldar el código actual y volver a pegar `supabase/dashboard/corrida-programada.ts`
+   (de `3781c69`) en la Edge Function `corrida-programada`.
+7. Publicar el frontend generado desde `3781c69`.
 
 Cada paquete trae su rollback, su verificación y su bitácora de QA en
 `supabase/paquetes/`. El paso a paso completo está en
