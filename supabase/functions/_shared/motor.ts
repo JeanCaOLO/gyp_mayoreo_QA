@@ -19,6 +19,8 @@ export {
   calcular,
   calcularEscenarios,
   PAIS,
+  ventaSimDeFila,
+  ventaSimDeParametro,
 } from '../../../src/pages/proyeccion-gyp/engine.ts';
 
 export type {
@@ -29,6 +31,9 @@ export type {
   ResultadoEscenarios,
   CalcularOpts,
 } from '../../../src/pages/proyeccion-gyp/engine.ts';
+
+// Venta proyectada del SIM (4-dic-2026): el mismo resumen/aviso que la pantalla.
+export { resumenVentaSim } from '../../../src/pages/proyeccion-gyp/ventaSim.ts';
 
 // Reglas condicionales: la corrida programada lee la condición igual que la
 // pantalla (data.ts), con la misma función.

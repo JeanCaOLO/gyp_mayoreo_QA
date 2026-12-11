@@ -111,6 +111,52 @@ export interface Parametro {
   trans: number;
   factor: number;
   tasa: number;
+  /**
+   * Venta proyectada del SIM en USD, en POSITIVO tal como la entrega
+   * `Gold.SIM.ventas.Ventas_DolarProyectado` (4-dic-2026). Solo escenario
+   * PROYECCION; el causado NO la usa (sigue con el acumulado real). Tres estados:
+   *  - número  → la venta de la empresa ES esa, y lo que depende de la venta se
+   *              calcula sobre ella;
+   *  - null    → el SIM no trajo venta: la venta va en 0 y lo que depende de ella
+   *              también. Se refleja el fallo del SIM, no se calcula la nuestra
+   *              (decisión de negocio, 4-dic-2026);
+   *  - ausente → la base aún no tiene las columnas (productivo antes de la
+   *              migración 20261204141429): la fórmula de siempre.
+   */
+  ventaSim?: number | null;
+  /** Última fecha con datos que trae el SIM para el mes ('aaaa-mm-dd'). */
+  ventaSimCorte?: string | null;
+}
+
+/**
+ * De dónde salió la venta proyectada de una empresa (4-dic-2026):
+ * 'SIM' = la del SIM · 'SIM_SIN_DATO' = el SIM vino vacío y la venta va en 0 ·
+ * 'aplicativo' = la fórmula de siempre (sin columnas del SIM, o causado).
+ */
+export type FuenteVenta = 'SIM' | 'SIM_SIN_DATO' | 'aplicativo';
+
+/**
+ * Lee `proyeccion_parametro.venta_proyectada_sim` (numeric: PostgREST puede
+ * devolverlo como texto). Nulo, vacío o no numérico → null (el SIM no trajo
+ * dato: la venta irá en 0). Un número se devuelve en positivo, 0 incluido.
+ *
+ * OJO: quien llama distingue la columna AUSENTE (→ undefined, fórmula de
+ * siempre) de la columna en NULL (→ esta función devuelve null). Ver
+ * `ventaSimDeParametro`.
+ */
+export function ventaSimDeFila(v: unknown): number | null {
+  if (v == null || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.abs(n) : null;
+}
+
+/**
+ * Venta del SIM de una fila de `proyeccion_parametro`: undefined si la fila no
+ * trae la columna (migración sin aplicar), si no lo que dé `ventaSimDeFila`.
+ */
+export function ventaSimDeParametro(row: object): number | null | undefined {
+  if (!('venta_proyectada_sim' in row)) return undefined;
+  return ventaSimDeFila((row as { venta_proyectada_sim?: unknown }).venta_proyectada_sim);
 }
 
 export interface Regla {
@@ -201,6 +247,12 @@ export interface ResultadoCalculo {
   /** Agregados del P&L por empresa. */
   agg: Record<string, AgregadoEmpresa>;
   hecho: boolean[];
+  /**
+   * Origen de la venta de cada empresa (4-dic-2026): 'SIM' si se tomó la venta
+   * proyectada del SIM, 'aplicativo' si salió de las reglas. En CAUSADO siempre
+   * 'aplicativo'.
+   */
+  fuenteVenta?: Record<string, FuenteVenta>;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -775,6 +827,63 @@ export function calcular({
     if (!participa(r)) hecho[i] = true;
   });
 
+  // Venta proyectada del SIM (4-dic-2026). Solo en PROYECCION y solo para las
+  // empresas cuyos parámetros traen la columna del SIM. Cuando TODAS las reglas
+  // de Ventas de la empresa ya están calculadas:
+  //  - con dato: se reescalan para que su suma sea exactamente −ventaSim (signo
+  //    crudo: la venta es crédito);
+  //  - SIM vacío (null): van todas en 0. Se refleja el fallo del SIM.
+  // Se hace al cerrar el turno y ANTES de recalcular la foto, así que los turnos
+  // siguientes (% sobre venta, ratio_venta, Semi Neto, condicionales) ya leen
+  // esa venta (en 0 si el SIM vino vacío).
+  // Con varias reglas de Ventas, se reescalan en proporción las de signo de
+  // venta (negativas) y un ajuste de signo contrario queda intacto; si no hay
+  // ninguna negativa (todas en 0), la diferencia va a la primera.
+  // Limitación: una regla de Ventas que dependa de la propia venta (turno ≥ 3)
+  // dejaría a sus vecinas de turno leyendo la venta sin ajustar.
+  const fuenteVenta: Record<string, FuenteVenta> = {};
+  for (const e of empresas) fuenteVenta[e] = 'aplicativo';
+  /** undefined = no aplica (causado, o sin columnas del SIM); null = SIM vacío. */
+  const ventaSimDe = (e: string): number | null | undefined => {
+    if (escenario !== 'PROYECCION') return undefined;
+    const p = params[e];
+    if (!p || p.ventaSim === undefined) return undefined;
+    const v = p.ventaSim;
+    return v == null || !Number.isFinite(Number(v)) ? null : Number(v);
+  };
+  const ajustarVentaSim = () => {
+    for (const e of empresas) {
+      if (fuenteVenta[e] !== 'aplicativo') continue;
+      const vs = ventaSimDe(e);
+      if (vs === undefined) continue;
+      const idx: number[] = [];
+      R.forEach((r, i) => {
+        if (r.empresa === e && r.concepto === 'Ventas' && participa(r)) idx.push(i);
+      });
+      if (!idx.length || idx.some((i) => !hecho[i])) continue;
+      const suma = idx.reduce((s, i) => s + val[i], 0);
+      if (vs === null) {
+        // El SIM no trajo venta: la venta proyectada de la empresa va en 0.
+        idx.forEach((i) => (val[i] = 0));
+        venta[e] = (venta[e] ?? 0) - suma;
+        fuenteVenta[e] = 'SIM_SIN_DATO';
+        continue;
+      }
+      const objetivo = -Math.abs(vs);
+      // Se reescalan SOLO las reglas con signo de venta (negativas). Un ajuste de
+      // signo contrario (p. ej. +50k) se respeta tal cual: escalar por la suma
+      // total lo amplificaría o le cambiaría el signo cuando la suma se acerca a 0.
+      // Las negativas se llevan a (objetivo − lo demás), que siempre es ≤ 0.
+      const neg = idx.filter((i) => val[i] < 0);
+      const sumaNeg = neg.reduce((s, i) => s + val[i], 0);
+      const metaNeg = objetivo - (suma - sumaNeg);
+      if (neg.length && metaNeg <= 0) neg.forEach((i) => (val[i] = (val[i] * metaNeg) / sumaNeg));
+      else val[idx[0]] += objetivo - suma; // sin reglas negativas: la diferencia a la primera
+      venta[e] = (venta[e] ?? 0) - suma + objetivo;
+      fuenteVenta[e] = 'SIM';
+    }
+  };
+
   recalcular(); // foto inicial (todo en cero): el turno 1 no lee grupo/agg
 
   for (const p of pasadas) {
@@ -825,10 +934,11 @@ export function calcular({
       if (r.concepto === 'Ventas' || m.op === 'derivada')
         venta[r.empresa] = (venta[r.empresa] ?? 0) + res;
     });
+    ajustarVentaSim(); // venta del SIM antes de la foto del turno siguiente
     recalcular(); // cerrado el turno, se refresca la foto para el siguiente
   }
 
-  return { val, venta, agg, hecho };
+  return { val, venta, agg, hecho, fuenteVenta };
 }
 
 /**

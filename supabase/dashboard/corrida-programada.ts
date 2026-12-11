@@ -445,6 +445,28 @@ function ramaEnEscenario(d, escenario) {
 * Las reglas de agregación, signos y turnos están en la Parte II §A, §B, §C.
 * No cambiar la aritmética sin volver a correr la prueba de los 190 casos.
 */
+/**
+* Lee `proyeccion_parametro.venta_proyectada_sim` (numeric: PostgREST puede
+* devolverlo como texto). Nulo, vacío o no numérico → null (el SIM no trajo
+* dato: la venta irá en 0). Un número se devuelve en positivo, 0 incluido.
+*
+* OJO: quien llama distingue la columna AUSENTE (→ undefined, fórmula de
+* siempre) de la columna en NULL (→ esta función devuelve null). Ver
+* `ventaSimDeParametro`.
+*/
+function ventaSimDeFila(v) {
+	if (v == null || v === "") return null;
+	const n = Number(v);
+	return Number.isFinite(n) ? Math.abs(n) : null;
+}
+/**
+* Venta del SIM de una fila de `proyeccion_parametro`: undefined si la fila no
+* trae la columna (migración sin aplicar), si no lo que dé `ventaSimDeFila`.
+*/
+function ventaSimDeParametro(row) {
+	if (!("venta_proyectada_sim" in row)) return void 0;
+	return ventaSimDeFila(row.venta_proyectada_sim);
+}
 /** País derivado de la empresa (el catálogo no es confiable). */
 const PAIS = {
 	Beval: "Venezuela",
@@ -676,6 +698,43 @@ function calcular({ reglas: R, metodos: M, params, empresas, gn, escenario = "PR
 	R.forEach((r, i) => {
 		if (!participa(r)) hecho[i] = true;
 	});
+	const fuenteVenta = {};
+	for (const e of empresas) fuenteVenta[e] = "aplicativo";
+	/** undefined = no aplica (causado, o sin columnas del SIM); null = SIM vacío. */
+	const ventaSimDe = (e) => {
+		if (escenario !== "PROYECCION") return void 0;
+		const p = params[e];
+		if (!p || p.ventaSim === void 0) return void 0;
+		const v = p.ventaSim;
+		return v == null || !Number.isFinite(Number(v)) ? null : Number(v);
+	};
+	const ajustarVentaSim = () => {
+		for (const e of empresas) {
+			if (fuenteVenta[e] !== "aplicativo") continue;
+			const vs = ventaSimDe(e);
+			if (vs === void 0) continue;
+			const idx = [];
+			R.forEach((r, i) => {
+				if (r.empresa === e && r.concepto === "Ventas" && participa(r)) idx.push(i);
+			});
+			if (!idx.length || idx.some((i) => !hecho[i])) continue;
+			const suma = idx.reduce((s, i) => s + val[i], 0);
+			if (vs === null) {
+				idx.forEach((i) => val[i] = 0);
+				venta[e] = (venta[e] ?? 0) - suma;
+				fuenteVenta[e] = "SIM_SIN_DATO";
+				continue;
+			}
+			const objetivo = -Math.abs(vs);
+			const neg = idx.filter((i) => val[i] < 0);
+			const sumaNeg = neg.reduce((s, i) => s + val[i], 0);
+			const metaNeg = objetivo - (suma - sumaNeg);
+			if (neg.length && metaNeg <= 0) neg.forEach((i) => val[i] = val[i] * metaNeg / sumaNeg);
+			else val[idx[0]] += objetivo - suma;
+			venta[e] = (venta[e] ?? 0) - suma + objetivo;
+			fuenteVenta[e] = "SIM";
+		}
+	};
 	recalcular();
 	for (const p of pasadas) {
 		R.forEach((r, i) => {
@@ -706,13 +765,15 @@ function calcular({ reglas: R, metodos: M, params, empresas, gn, escenario = "PR
 			hecho[i] = true;
 			if (r.concepto === "Ventas" || m.op === "derivada") venta[r.empresa] = (venta[r.empresa] ?? 0) + res;
 		});
+		ajustarVentaSim();
 		recalcular();
 	}
 	return {
 		val,
 		venta,
 		agg,
-		hecho
+		hecho,
+		fuenteVenta
 	};
 }
 /**
@@ -765,6 +826,40 @@ function calcularEscenarios(opts) {
 			escenario: "CAUSADO"
 		}),
 		condiciones: decisiones
+	};
+}
+//#endregion
+//#region src/pages/proyeccion-gyp/ventaSim.ts
+/** Empresas sin venta propia: el SIM no las trae y no se espera (Prisma: Colocación derivada). */
+const SIN_VENTA_SIM = ["Prisma"];
+function resumenVentaSim(fuente, params, empresas, corte) {
+	const conSim = [];
+	const sinDatoSim = [];
+	const aplicativo = [];
+	const atrasadas = [];
+	for (const e of empresas) {
+		if (SIN_VENTA_SIM.includes(e)) continue;
+		const f = fuente?.[e] ?? "aplicativo";
+		if (f === "SIM") {
+			conSim.push(e);
+			const cs = params[e]?.ventaSimCorte;
+			if (cs && corte && cs.slice(0, 10) < corte.slice(0, 10)) atrasadas.push({
+				empresa: e,
+				corteSim: cs.slice(0, 10)
+			});
+		} else if (f === "SIM_SIN_DATO") sinDatoSim.push(e);
+		else aplicativo.push(e);
+	}
+	const avisos = [];
+	if (sinDatoSim.length) avisos.push(`Sin ninguna venta proyectada del SIM este mes para ${sinDatoSim.join(", ")}: su venta proyectada va en 0 (y lo que depende de la venta también).`);
+	if (aplicativo.length) avisos.push(`Sin columnas de la venta del SIM para ${aplicativo.join(", ")}: se usó la fórmula del aplicativo.`);
+	if (atrasadas.length) avisos.push("Venta del SIM atrasada (nuestro corte es " + (corte ?? "").slice(0, 10) + "): se usa la última venta buena del SIM en " + atrasadas.map((a) => `${a.empresa} (al ${a.corteSim})`).join(", ") + ". Revisar el flujo de ventas del SIM y actualizar cuando se corrija.");
+	return {
+		conSim,
+		sinDatoSim,
+		aplicativo,
+		atrasadas,
+		avisos
 	};
 }
 //#endregion
@@ -1000,7 +1095,7 @@ const METODOS_BASE = {
 * incompletos).
 */
 async function cargarInsumos(db, periodo, gn = 9) {
-	const { data: pr, error: eParam } = await db.from("proyeccion_parametro").select("periodo,empresa,dias_habiles_mes,dias_transcurridos,factor_correccion,tasa_local,corte").eq("periodo", periodo);
+	const { data: pr, error: eParam } = await db.from("proyeccion_parametro").select("*").eq("periodo", periodo);
 	if (eParam) throw new Error("No se pudieron leer los parámetros: " + eParam.message);
 	const params = {};
 	let corte = null;
@@ -1011,7 +1106,9 @@ async function cargarInsumos(db, periodo, gn = 9) {
 			dias: row.dias_habiles_mes,
 			trans: row.dias_transcurridos,
 			factor: row.factor_correccion,
-			tasa: row.tasa_local ?? 0
+			tasa: row.tasa_local ?? 0,
+			ventaSim: ventaSimDeParametro(row),
+			ventaSimCorte: row.venta_sim_corte ?? null
 		};
 		if (row.corte && (!corte || row.corte > corte)) corte = row.corte;
 	}
@@ -1520,6 +1617,7 @@ serve(async (req) => {
 		const idCalculo = await abrirCorrida(db, periodo, "calculo", "en_curso", { corte: corteExtraccion });
 		const dimCuenta = Array.isArray(body.dimCuenta) ? body.dimCuenta.map(String) : void 0;
 		let filas = Array.isArray(body.filas) ? body.filas : [];
+		let mensajeVenta;
 		try {
 			if (filas.length === 0) {
 				const insumos = await cargarInsumos(db, periodo);
@@ -1527,6 +1625,14 @@ serve(async (req) => {
 				filas = construirFilasEscenarios(periodo, insumos);
 				if (filas.length === 0) throw new Error("el motor no produjo filas (sin reglas activas para el periodo).");
 				log.push(`recálculo server-side ok: ${filas.length} filas de los dos escenarios.`);
+				try {
+					const rv = resumenVentaSim(calcular({
+						...insumos,
+						escenario: "PROYECCION"
+					}).fuenteVenta, insumos.params, insumos.empresas, insumos.corte);
+					mensajeVenta = "venta proyectada: SIM en " + (rv.conSim.join(", ") || "ninguna") + "; en 0 (SIM vacío) en " + (rv.sinDatoSim.join(", ") || "ninguna") + "; aplicativo en " + (rv.aplicativo.join(", ") || "ninguna") + "." + (rv.avisos.length ? " " + rv.avisos.join(" ") : "");
+					log.push(mensajeVenta);
+				} catch (_e) {}
 			} else log.push(`filas recibidas en el body: ${filas.length} (no se recalcula).`);
 		} catch (errCalc) {
 			const msg = "recálculo falló: " + String(errCalc instanceof Error ? errCalc.message : errCalc);
@@ -1545,7 +1651,8 @@ serve(async (req) => {
 		}
 		await cerrarCorrida(db, idCalculo, "ok", {
 			filas: filas.length,
-			corte: corteExtraccion
+			corte: corteExtraccion,
+			...mensajeVenta ? { mensaje: mensajeVenta } : {}
 		});
 		let catalogo = null;
 		if (dimCuenta) catalogo = new Set(dimCuenta);

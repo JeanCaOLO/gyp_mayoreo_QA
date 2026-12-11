@@ -16,6 +16,7 @@ import {
   fusionarPorCombinada,
 } from './salida';
 import { checklistPublicacion } from './checklist';
+import { resumenVentaSim } from './ventaSim';
 import { desglosarRentaBrutaTodas } from './components/pruebaContable';
 import { aplicarHistoriaPorCuenta, type HistoriaDeCuenta } from './destino';
 import {
@@ -321,6 +322,13 @@ export default function ProyeccionGypPage() {
   const { proyeccion, causado } = escenarios;
   const val = proyeccion.val;
   const agg = proyeccion.agg;
+
+  // Venta proyectada del SIM (4-dic-2026): de dónde salió la venta de cada
+  // empresa en el proyectado. Se muestra en la cabecera y avisa al publicar.
+  const ventaSim = useMemo(
+    () => resumenVentaSim(proyeccion.fuenteVenta, params, EMPRESAS, data.corte),
+    [proyeccion.fuenteVenta, params, data.corte],
+  );
 
   // Reglas condicionales: la regla con la rama que REALMENTE se aplicó. Es lo
   // que deben mostrar las pestañas que explican un número (Resultado, Comparar):
@@ -1009,13 +1017,16 @@ export default function ProyeccionGypPage() {
       addToast('error', `No se publica: ${(e as Error).message}`);
       return;
     }
+    // Venta del SIM: solo AVISA (el proyectado ya usó nuestra fórmula donde faltó).
+    const avisoSim =
+      !soloCausado && ventaSim.avisos.length ? '\n\nAviso de la venta del SIM:\n- ' + ventaSim.avisos.join('\n- ') : '';
     if (
       !window.confirm(
-        soloCausado
+        (soloCausado
           ? '¿Agregar el causado (Proyeccion = 2) a v_proyeccion_final para ' +
-              data.periodo +
-              '? Reemplaza solo el causado anterior del periodo; el proyectado publicado no se toca.'
-          : '¿Publicar la proyección a la base? Reemplaza el resultado del periodo ' + data.periodo + '.',
+            data.periodo +
+            '? Reemplaza solo el causado anterior del periodo; el proyectado publicado no se toca.'
+          : '¿Publicar la proyección a la base? Reemplaza el resultado del periodo ' + data.periodo + '.') + avisoSim,
       )
     )
       return;
@@ -1123,6 +1134,27 @@ export default function ProyeccionGypPage() {
             Mes de trabajo {data.periodo} · {reglas.length} reglas · {metodosList.length} métodos
           </span>
           <div className="flex items-center gap-3">
+            <span
+              title={
+                (ventaSim.conSim.length ? 'Venta proyectada del SIM: ' + ventaSim.conSim.join(', ') + '.' : '') +
+                (ventaSim.avisos.length ? '\n' + ventaSim.avisos.join('\n') : '')
+              }
+              className={
+                'rounded-full px-2 py-0.5 text-[11px] font-semibold ' +
+                (ventaSim.avisos.length ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700')
+              }
+            >
+              Venta:{' '}
+              {ventaSim.aplicativo.length && !ventaSim.conSim.length && !ventaSim.sinDatoSim.length
+                ? 'aplicativo'
+                : ventaSim.sinDatoSim.length || ventaSim.aplicativo.length
+                  ? 'SIM ' +
+                    ventaSim.conSim.length +
+                    '/' +
+                    (ventaSim.conSim.length + ventaSim.sinDatoSim.length + ventaSim.aplicativo.length) +
+                    (ventaSim.sinDatoSim.length ? ' · ' + ventaSim.sinDatoSim.join(', ') + ' en 0' : '')
+                  : 'SIM'}
+            </span>
             <SelloFrescura fuente={data.fuente} generado={data.generado} corte={data.corte} />
             <button
               onClick={() => traer(true)}

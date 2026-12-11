@@ -22,12 +22,16 @@ import {
   type Metodo,
   type Parametro,
   normalizarCondicion,
+  ventaSimDeParametro,
 } from './motor.ts';
 
 // Filas crudas de las tablas (igual contrato que data.ts).
 interface RowParametro {
   periodo: string; empresa: string; dias_habiles_mes: number; dias_transcurridos: number;
   factor_correccion: number; tasa_local: number | null; corte: string | null;
+  /** Venta proyectada del SIM (4-dic-2026). Ausente si la columna no existe. */
+  venta_proyectada_sim?: number | string | null;
+  venta_sim_corte?: string | null;
 }
 interface RowMetodo {
   id: string; nombre: string; operacion: string; base: string; valor: number | null;
@@ -66,7 +70,9 @@ export async function cargarInsumos(
   // ── Parámetros por empresa ──
   const { data: pr, error: eParam } = await db
     .from('proyeccion_parametro')
-    .select('periodo,empresa,dias_habiles_mes,dias_transcurridos,factor_correccion,tasa_local,corte')
+    // '*' a propósito: si la migración de la venta del SIM aún no está aplicada,
+    // las columnas nuevas no vienen y la corrida sigue exactamente como antes.
+    .select('*')
     .eq('periodo', periodo);
   if (eParam) throw new Error('No se pudieron leer los parámetros: ' + eParam.message);
   const params: Record<string, Parametro> = {};
@@ -79,6 +85,8 @@ export async function cargarInsumos(
       trans: row.dias_transcurridos,
       factor: row.factor_correccion,
       tasa: row.tasa_local ?? 0,
+      ventaSim: ventaSimDeParametro(row),
+      ventaSimCorte: row.venta_sim_corte ?? null,
     };
     if (row.corte && (!corte || row.corte > corte)) corte = row.corte;
   }

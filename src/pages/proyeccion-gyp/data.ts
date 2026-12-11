@@ -24,7 +24,7 @@ import type {
   EscenarioRegla,
   NivelRegla,
 } from './engine';
-import { PAIS } from './engine';
+import { PAIS, ventaSimDeParametro } from './engine';
 import { normalizarCondicion, type CondicionRegla } from './condicion';
 import type { FilaHistoricoCuenta, FilaDimCuenta } from './capas';
 import type { LineaPresupuesto } from './presupuesto';
@@ -183,6 +183,9 @@ interface RowParametro {
   factor_correccion: number; tasa_local: number | null; corte: string | null;
   /** Cuándo se escribieron estos días/corte. Respalda el sello de frescura. */
   updated_at?: string | null;
+  /** Venta proyectada del SIM (4-dic-2026). Ausente si la columna no existe. */
+  venta_proyectada_sim?: number | string | null;
+  venta_sim_corte?: string | null;
 }
 interface RowMetodo {
   id: string; nombre: string; operacion: Operacion; base: string; valor: number | null;
@@ -239,6 +242,8 @@ export async function cargarDesdeSupabase(
         trans: row.dias_transcurridos,
         factor: row.factor_correccion,
         tasa: row.tasa_local ?? prev?.tasa ?? 0,
+        ventaSim: ventaSimDeParametro(row),
+        ventaSimCorte: row.venta_sim_corte ?? null,
       };
       if (row.corte) data.corte = row.corte;
     });
