@@ -2,7 +2,7 @@
 
 **Para:** Jean · **Fecha:** 11-dic-2026 · **Estado:** pendiente de aplicar
 **Repo:** `JeanCaOLO/gyp_mayoreo_QA`, rama `main`
-**Desde:** `1f1eb5d` (lo que hoy está en productivo; todavía no tiene etiqueta `prod-*`) · **Hasta:** `682eee9`
+**Desde:** `1f1eb5d` (lo que hoy está en productivo; todavía no tiene etiqueta `prod-*`) · **Hasta:** `45c45db`
 **Supabase productivo:** `laiiyfjxfvilupiccosf`
 
 ## Resumen
@@ -11,6 +11,7 @@
 |---|---|
 | `d1ab81c` | La Venta del escenario **Proyectado** sale del SIM (`Gold.SIM.ventas`). Trae 1 migración, la función `corrida-programada` y la pantalla Proyección GyP. |
 | `682eee9` | **Homologación de centros de costo**: departamento y descripción de cada centro por compañía. Trae 1 migración con carga inicial, la pestaña nueva en Configuración y cambios en el Catálogo. |
+| `45c45db` | **Catálogo:** los filtros también se aplican con texto en el buscador. Solo front. |
 
 - **¿Mueve cifras?** **Sí, en el Proyectado (escenario 1).**
   - La Venta de Beval, Febeca, Sillaca, Cofersa y Mundial pasa a ser la del SIM.
@@ -25,7 +26,7 @@
   2. **puerta** y después `corrida-programada`;
   3. migración de la homologación y después `carga_inicial.sql`;
   4. verificaciones;
-  5. frontend generado desde `682eee9`.
+  5. frontend generado desde `45c45db`.
 
 > **Ya aplicado en productivo:** nada. Se comprobó por la API que en productivo todavía
 > faltan las 3 columnas de `proyeccion_parametro` y las 2 tablas nuevas. En QA está todo
@@ -65,6 +66,7 @@
 - Así se evita cambiar la Combinada por error.
 
 **Catálogo**
+- **Los filtros ahora se aplican también con texto en el buscador** («Búsqueda completa en BD»). Antes la tabla los ignoraba todos. El contador dice «N de M resultados … con los filtros». La búsqueda trae como máximo 500 filas: si llega al tope, la pantalla pide afinar el texto.
 - Columnas nuevas **Departamento** y **Descripción CC**, y un filtro por departamento.
 - La exportación trae dos columnas más: «Departamento CC» y «Descripcion CC».
 - En el alta o edición de una cuenta, el selector de centro muestra «código — descripción · departamento» de la compañía elegida.
@@ -194,7 +196,7 @@ commit;
   - Abortar no deja nada a medias.
 - **Estado:** QA aplicado, con 335 homologaciones, 35 «No definido», 34 centros nuevos y el catálogo sin diferencias. Productivo: no aplicado.
 - **Cómo se corre:**
-  - el archivo **completo**, de 417 líneas, sacado del commit: `git show 682eee9:supabase/paquetes/20261211151421_centro_costo_homologacion/carga_inicial.sql`;
+  - el archivo **completo**, de 417 líneas, sacado del commit: `git show 45c45db:supabase/paquetes/20261211151421_centro_costo_homologacion/carga_inicial.sql`;
   - SHA-256 `ebb951084c25dedc2cb64f8d64b41ddcdb21fde4ad23a0b4fe332aada45577b1`;
   - ya trae `begin`/`commit`;
   - en productivo los conteos pueden salir distintos a los de QA.
@@ -316,7 +318,7 @@ commit;
 **`corrida-programada`: sí cambia.**
 - **Por qué:** usa el mismo motor que la pantalla. Lee `proyeccion_parametro` con `select('*')`, toma la venta del SIM y deja escrito en `mensaje` de dónde salió la venta.
 - **Archivo a pegar** en Dashboard → Edge Functions → `corrida-programada`:
-  - `git show 682eee9:supabase/dashboard/corrida-programada.ts`;
+  - `git show 45c45db:supabase/dashboard/corrida-programada.ts`;
   - SHA-256 `496bfd63a39a600edaacde8a4d075d93cd7eb08c450be5f11c5b64061190affd`;
   - es el mismo archivo que se desplegó en QA como v10. Regenerado con `rolldown`, sale idéntico, así que el bundle está al día;
   - mantén `verify_jwt` y los secretos que ya tiene.
@@ -327,7 +329,7 @@ commit;
 
 ## Frontend
 
-- **Build desde `682eee9`**, en un clon limpio o con `git checkout 682eee9`. Comando: `npm run build`, que escribe en `out/`. Usa las variables `VITE_SUPABASE_*` de **productivo**.
+- **Build desde `45c45db`**, en un clon limpio o con `git checkout 45c45db`. Comando: `npm run build`, que escribe en `out/`. Usa las variables `VITE_SUPABASE_*` de **productivo**.
 - **El `out/` que está en `main` está viejo:** se tocó por última vez en `092e8f1` (27-nov). No publiques ese `out/`.
 - El frontend nuevo tolera dos cosas:
   - que la tabla de homologación no exista: muestra un aviso ámbar y el catálogo sin departamento;
@@ -351,13 +353,13 @@ commit;
 2. **Puerta.** No pegues la función ni publiques el frontend mientras `venta_proyectada_sim` siga en NULL para Beval, Febeca, Sillaca, Cofersa o Mundial en el mes de trabajo (consulta 2).
    - Esas columnas las llena el notebook `Gold_a_Supabase_proyeccion` de Fabric, ya importado.
    - Solo las llena cuando corre con datos nuevos del día. Si se vuelve a correr el mismo día, no escribe.
-   - Lo práctico es aplicar el paso 1, esperar la siguiente corrida diaria de Fabric y, cuando la consulta 2 muestre valores, pegar `corrida-programada` (bundle de `682eee9`) y darle Deploy.
+   - Lo práctico es aplicar el paso 1, esperar la siguiente corrida diaria de Fabric y, cuando la consulta 2 muestre valores, pegar `corrida-programada` (bundle de `45c45db`) y darle Deploy.
    - Si quieres hacerlo todo seguido, avísale a Eric. Él dispara la escritura antes de que sigas, y nadie publica desde la pantalla mientras tanto.
 3. **Migración** `20261211151421_centro_costo_homologacion.sql`, en su transacción.
    - **Después**, `carga_inicial.sql` completo, en su propia transacción.
    - Nunca al revés: la carga aborta si falta la migración o si la tabla ya tiene filas.
 4. **Verificaciones** (sección siguiente).
-5. **Frontend** generado desde `682eee9`, después de la puerta del paso 2.
+5. **Frontend** generado desde `45c45db`, después de la puerta del paso 2.
 
 Las partes de venta del SIM (pasos 1 y 2) y de homologación (paso 3) no dependen una de la otra.
 
@@ -521,10 +523,10 @@ commit;
 
 ## Qué NO entra
 
-Despliega **desde el commit `682eee9`**, nunca desde una carpeta de trabajo.
+Despliega **desde el commit `45c45db`**, nunca desde una carpeta de trabajo.
 
 **La carpeta `gyp_mayoreo_QA`** está en el `main` viejo (`1f1eb5d`) y tiene cambios sin commit que no entran. Su estado en QA y en productivo **no está comprobado**.
-- Copias viejas del trabajo de la venta del SIM. Lo bueno es lo que está en `682eee9`.
+- Copias viejas del trabajo de la venta del SIM. Lo bueno es lo que está en `45c45db`.
 - Migración `20261202145932_catalogo_llave_unica.sql`: índice único en `catalogo_gyp` por cuenta + centro + compañía, con su paquete.
 - Migración `20261202152247_solicitud_actualizacion_reporte.sql`: el botón «Actualizar reporte». Van con ella:
   - las Edge Functions `disparar-actualizacion` y `estado-actualizacion`;
@@ -536,7 +538,6 @@ Despliega **desde el commit `682eee9`**, nunca desde una carpeta de trabajo.
 - En QA, `public.proyeccion_disparar_corrida()` tiene fija la URL de productivo. Hoy no se usa.
 - En QA, `centros_costos` solo tiene políticas de `SELECT` e `INSERT`: editar o borrar un centro desde Configuración no hace nada. En productivo no está comprobado.
 - `centros_costos` tiene la empresa y el país mal asignados en muchos centros, y dos códigos repetidos. Se limpia en otra tarea.
-- En el Catálogo, con texto en el buscador («Búsqueda completa en BD»), la tabla ignora todos los filtros, incluido el nuevo de departamento. Ya pasaba antes con los demás filtros.
 - `AuthContext` da permiso de edición a todos los usuarios («sin restricción de roles»).
 
 ## Pendientes y contradicciones abiertas
@@ -554,7 +555,7 @@ Siguen abiertas:
 2. **Un comentario en `src/pages/proyeccion-gyp/page.tsx:1020`** dice «el proyectado ya usó nuestra fórmula donde faltó», pero el código pone la venta en 0. Solo afecta al comentario, no a lo que se calcula.
 3. **El comentario de la línea 9 de `carga_inicial.sql`** dice que los ids son distintos. Hoy coinciden, y no afecta porque la carga cruza por nombre y código.
 4. **`LEEME-YAM.md` lleva el nombre de Yam** porque lo impone el revisor de paquetes. Su paso 5, importar el notebook en Fabric, ya está hecho.
-5. **El `out/` de `main`** no se regenera en el repo. El build se hace desde `682eee9`.
+5. **El `out/` de `main`** no se regenera en el repo. El build se hace desde `45c45db`.
 6. **El documento de diseño** (`2026-12-venta-sim-y-homologacion-cc.md`) conserva su SQL de diseño, que no es el que se corre. El SQL bueno es el de los paquetes.
 
 ## Al terminar

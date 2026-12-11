@@ -82,5 +82,5 @@ Front local de la rama (`npm run dev`, `.env` de QA), manejado con Edge y un usu
 7. **Vuelta atrás** desde la pantalla: la descripción volvió a «Ventas». Contra la foto reaplicada: 335 homologaciones con sus valores; catálogo 8.770 y centros 471, **0 diferencias**. Solo cambió `updated_at` en las 2 filas tocadas.
 
 **Hallazgos que ya estaban en `main`** (no son de este cambio):
-- Con texto en el buscador del Catálogo («Búsqueda completa en BD») la tabla muestra los resultados **sin aplicar ningún filtro**, ni el de departamento ni los de compañía o clasificación.
+- Con texto en el buscador del Catálogo («Búsqueda completa en BD») la tabla mostraba los resultados **sin aplicar ningún filtro**. **Corregido en `45c45db`** y probado contra QA: `7.1.3.19.1.001` → 13; con «091 — Ventas» → 3 de 13; con BEVAL además → 1 de 13; sin búsqueda, el filtro sigue dando 892 de 8.770.
 - `AuthContext` fija `canEdit = true` para todos («sin restricción de roles»): la restricción por permiso de la pestaña no restringe nada mientras eso siga así.

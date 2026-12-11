@@ -84,7 +84,7 @@ saldría en **0** en lo publicado. Detalle en `17-reglas-condicionales-24-nov-20
 ## 11-dic-2026 · Venta proyectada del SIM y homologación de centros de costo
 
 Dos migraciones, cada una en su propia transacción y ya probadas en QA (el rollback
-de la homologación también se ejecutó y se reaplicó). Todo sale del commit `682eee9`.
+de la homologación también se ejecutó y se reaplicó). Todo sale del commit `45c45db`.
 En orden:
 
 1. `20261204141429_venta_proyectada_sim.sql`: agrega 3 columnas a
@@ -98,7 +98,7 @@ En orden:
    `supabase/paquetes/20261211151421_centro_costo_homologacion/carga_inicial.sql`.
    La carga crea los centros que faltan y **no cambia** el catálogo ni los centros
    que ya existen. Si algo no cuadra, aborta sola.
-4. Publicar el frontend generado desde `682eee9`.
+4. Publicar el frontend generado desde `45c45db`.
 
 Cada paquete trae su rollback, su verificación y su bitácora de QA en
 `supabase/paquetes/`. El paso a paso completo está en
