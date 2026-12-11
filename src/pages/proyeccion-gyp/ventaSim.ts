@@ -13,6 +13,40 @@ import type { FuenteVenta, Parametro } from './engine';
 /** Empresas sin venta propia: el SIM no las trae y no se espera (Prisma: Colocación derivada). */
 export const SIN_VENTA_SIM: readonly string[] = ['Prisma'];
 
+/**
+ * De dónde sale la venta del escenario Proyectado (11-dic-2026). Se elige en
+ * Proyección GyP → Parámetros y se guarda en `proyeccion_config.fuente_venta`,
+ * compartida por la pantalla y la corrida programada.
+ *  - 'sim': la venta proyectada del SIM (`proyeccion_parametro.venta_proyectada_sim`).
+ *  - 'mayor': la fórmula del aplicativo sobre el mayor, como antes del SIM.
+ * Todo lo que depende de la venta (Merma %, % sobre venta, ratio_venta, Semi
+ * Neto, la Colocación derivada) se recalcula sobre la venta elegida. El Causado
+ * no cambia con la elección: siempre usa la venta del mayor.
+ */
+export type FuenteVentaProyectada = 'sim' | 'mayor';
+export const FUENTE_VENTA_DEFECTO: FuenteVentaProyectada = 'sim';
+
+/** Lee la elección de una fila de `proyeccion_config`; sin la columna o con otro valor, 'sim'. */
+export function fuenteVentaDeConfig(row: unknown): FuenteVentaProyectada {
+  const v = row && typeof row === 'object' ? (row as { fuente_venta?: unknown }).fuente_venta : undefined;
+  return v === 'mayor' ? 'mayor' : FUENTE_VENTA_DEFECTO;
+}
+
+/**
+ * Parámetros que ve el motor según la elección. Con 'mayor' se quita la venta
+ * del SIM de cada empresa (`ventaSim: undefined`), y el motor vuelve a la
+ * fórmula del aplicativo. Con 'sim' se devuelven tal cual. No muta la entrada.
+ */
+export function aplicarFuenteVenta(
+  params: Record<string, Parametro>,
+  fuente: FuenteVentaProyectada,
+): Record<string, Parametro> {
+  if (fuente !== 'mayor') return params;
+  const out: Record<string, Parametro> = {};
+  for (const [e, p] of Object.entries(params)) out[e] = { ...p, ventaSim: undefined };
+  return out;
+}
+
 export interface ResumenVentaSim {
   /** Empresas cuya venta proyectada es la del SIM. */
   conSim: string[];
@@ -24,6 +58,8 @@ export interface ResumenVentaSim {
   atrasadas: { empresa: string; corteSim: string }[];
   /** Avisos legibles (vacío si todo vino del SIM y al día). */
   avisos: string[];
+  /** Fuente elegida en Parámetros. Con 'mayor' no hay avisos del SIM: es una elección, no un fallo. */
+  elegida: FuenteVentaProyectada;
 }
 
 export function resumenVentaSim(
@@ -31,7 +67,12 @@ export function resumenVentaSim(
   params: Record<string, Parametro>,
   empresas: readonly string[],
   corte: string | null | undefined,
+  elegida: FuenteVentaProyectada = FUENTE_VENTA_DEFECTO,
 ): ResumenVentaSim {
+  if (elegida === 'mayor') {
+    const aplicativo = empresas.filter((e) => !SIN_VENTA_SIM.includes(e));
+    return { conSim: [], sinDatoSim: [], aplicativo, atrasadas: [], avisos: [], elegida };
+  }
   const conSim: string[] = [];
   const sinDatoSim: string[] = [];
   const aplicativo: string[] = [];
@@ -67,5 +108,5 @@ export function resumenVentaSim(
         atrasadas.map((a) => `${a.empresa} (al ${a.corteSim})`).join(', ') +
         '. Revisar el flujo de ventas del SIM y actualizar cuando se corrija.',
     );
-  return { conSim, sinDatoSim, aplicativo, atrasadas, avisos };
+  return { conSim, sinDatoSim, aplicativo, atrasadas, avisos, elegida };
 }

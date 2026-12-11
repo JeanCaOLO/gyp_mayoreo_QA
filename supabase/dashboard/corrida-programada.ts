@@ -467,6 +467,54 @@ function ventaSimDeParametro(row) {
 	if (!("venta_proyectada_sim" in row)) return void 0;
 	return ventaSimDeFila(row.venta_proyectada_sim);
 }
+/**
+* Operaciones que ya son su propio causado (§E): en el escenario CAUSADO no se
+* les aplica el modo de causado de la regla. Las piezas del mes devuelven lo
+* registrado al corte; la fórmula de venta y la derivada, como siempre.
+*/
+const OPS_SU_PROPIO_CAUSADO = [
+	"formula_venta",
+	"derivada",
+	"acumulado_mes",
+	"ritmo_mes",
+	"proporcion_venta_mes"
+];
+const TURNO_DE_BASE = {
+	ninguna: 2,
+	venta: 3,
+	semineto: 5
+};
+/**
+* Turno de un paso según lo que necesita leer (§C). Una pieza solo puede leer
+* lo que se calculó en turnos anteriores, así que el turno de un método por
+* piezas es el MAYOR de sus pasos. Coincide con el de los métodos de fábrica:
+* fórmula de venta 1; historia, montos y presupuesto 2; sobre la venta 3;
+* derivada y sobre otras reglas o grupos 4; sobre el Semi Neto 5.
+*/
+function turnoDePaso(p) {
+	switch (p.op) {
+		case "formula_venta":
+		case "acumulado_mes":
+		case "ritmo_mes": return 1;
+		case "promedio":
+		case "mediana":
+		case "ultimo":
+		case "presupuesto":
+		case "valor_fijo": return 2;
+		case "ratio_venta":
+		case "proporcion_venta_mes": return 3;
+		case "derivada": return 4;
+		default: {
+			const ref = p.base?.ref ?? "ninguna";
+			if (p.base?.origen === "otra_regla") return 4;
+			return TURNO_DE_BASE[ref] || 4;
+		}
+	}
+}
+/** Turno de un método por piezas: el mayor de sus pasos (2 si no tiene ninguno). */
+function turnoDePasos(pasos) {
+	return pasos.length ? Math.max(...pasos.map(turnoDePaso)) : 2;
+}
 /** País derivado de la empresa (el catálogo no es confiable). */
 const PAIS = {
 	Beval: "Venezuela",
@@ -577,19 +625,39 @@ function evaluarPaso(paso, acc, valorEfectivo, ctx) {
 	const n = paso.n ?? r.n ?? ctx.gn;
 	const v = valorEfectivo != null ? valorEfectivo : paso.valor != null ? paso.valor : 0;
 	const sg = paso.invertir ? -1 : 1;
+	const esc = paso.escala ?? 1;
 	switch (paso.op) {
 		case "formula_venta":
 			if (ctx.escenario === "CAUSADO") return r.acum;
 			return formulaVenta(r.acum, r.serie, ctx.param, n);
-		case "promedio": return sg * prom(r.serie, n);
-		case "mediana": return sg * mediana(r.serie, n);
-		case "ultimo": return sg * ultimo(r.serie);
-		case "presupuesto": return sg * (r.presupuesto ?? 0);
+		case "promedio": return sg * prom(r.serie, n) * esc;
+		case "mediana": return sg * mediana(r.serie, n) * esc;
+		case "ultimo": return sg * ultimo(r.serie) * esc;
+		case "presupuesto": return sg * (r.presupuesto ?? 0) * esc;
+		case "acumulado_mes":
+			if (ctx.escenario !== "CAUSADO" && !r.acum && paso.respaldo) return sg * prom(r.serie, n) * esc;
+			return sg * r.acum * esc;
+		case "ritmo_mes": {
+			if (ctx.escenario === "CAUSADO") return 0;
+			const q = ctx.param;
+			const k = paso.cierre ?? 5;
+			const rest = q.dias - q.trans;
+			return sg * ((q.trans ? r.acum / q.trans : 0) * (paso.dias === "normales" ? rest - k > 0 ? rest - k : 0 : paso.dias === "cierre" ? Math.min(rest, k) : rest) * (paso.conFactor ? q.factor : 1)) * esc;
+		}
+		case "proporcion_venta_mes": {
+			if (ctx.escenario === "CAUSADO") return sg * r.acum * esc;
+			const vp = ctx.venta[r.empresa] || 0;
+			const va = ctx.ventaAcum?.(r.empresa) ?? 0;
+			if (va && r.acum) return sg * (r.acum / va) * vp * esc;
+			const sv = sumaN(ctx.serieVenta?.(r.empresa) ?? [], n);
+			if (sv === 0) return 0;
+			return sg * (sumaN(r.serie, n) / sv) * vp * esc;
+		}
 		case "valor_fijo": return sg * v;
 		case "ratio_venta": {
 			const sumaVenta = sumaN(ctx.serieVenta?.(r.empresa) ?? [], n);
 			if (sumaVenta === 0) return 0;
-			return sg * (sumaN(r.serie, n) / sumaVenta) * (ctx.venta[r.empresa] || 0);
+			return sg * (sumaN(r.serie, n) / sumaVenta) * (ctx.venta[r.empresa] || 0) * esc;
 		}
 		case "derivada": return -ctx.cargoFijoDemas(r.empresa);
 		case "componentes": return sg * (acc !== void 0 ? acc : resolverBaseRef(paso.base, ctx));
@@ -622,6 +690,35 @@ function evaluarMetodoV2(m, ctx) {
 	return acc ?? 0;
 }
 /**
+* Un método por piezas, separado en lo que ya es su propio causado (piezas del
+* mes, fórmula de venta, derivada) y lo demás. En el escenario CAUSADO el modo
+* de causado de la regla se aplica solo a lo demás: «lo registrado en el mes»
+* no se prorratea. Solo para métodos que SUMAN sus piezas (o de una sola).
+*/
+function evaluarPartesV2(m, ctx) {
+	const unSoloPaso = m.pasos.length === 1;
+	let propio = 0;
+	let resto = 0;
+	let hayPropio = false;
+	let hayResto = false;
+	for (const paso of m.pasos) {
+		const x = evaluarPaso(paso, void 0, unSoloPaso ? ctx.regla.valor != null ? ctx.regla.valor : paso.valor : paso.valor, ctx);
+		if (OPS_SU_PROPIO_CAUSADO.includes(paso.op)) {
+			propio += x;
+			hayPropio = true;
+		} else {
+			resto += x;
+			hayResto = true;
+		}
+	}
+	return {
+		propio,
+		resto,
+		hayPropio,
+		hayResto
+	};
+}
+/**
 * Calcula el monto USD de cada regla, resolviendo por TURNOS 1..5 (§C).
 *
 * §C · Foto por turno (la sutileza que se pierde al refactorizar): tras cada
@@ -652,7 +749,8 @@ function calcular({ reglas: R, metodos: M, params, empresas, gn, escenario = "PR
 		const e = r.escenarios ?? "AMBOS";
 		return e === "AMBOS" || e === escenario;
 	};
-	const pasadas = [...new Set(Object.values(M).map((m) => m.orden))].sort((a, b) => a - b);
+	const ordenDe = (m) => m.pasos && m.pasos.length ? turnoDePasos(m.pasos) : m.orden;
+	const pasadas = [...new Set(Object.values(M).map(ordenDe))].sort((a, b) => a - b);
 	let grupo = {};
 	let agg = {};
 	const recalcular = () => {
@@ -695,6 +793,18 @@ function calcular({ reglas: R, metodos: M, params, empresas, gn, escenario = "PR
 		return cf;
 	};
 	const serieVenta = (empresa) => R.find((x) => x.empresa === empresa && x.concepto === "Ventas")?.serie ?? [];
+	const ventaAcumCache = {};
+	const ventaAcum = (empresa) => {
+		if (ventaAcumCache[empresa] !== void 0) return ventaAcumCache[empresa];
+		const vistas = /* @__PURE__ */ new Set();
+		let t = 0;
+		for (const x of R) {
+			if (x.empresa !== empresa || x.concepto !== "Ventas" || !participa(x) || vistas.has(x.combinada)) continue;
+			vistas.add(x.combinada);
+			t += x.acum || 0;
+		}
+		return ventaAcumCache[empresa] = t;
+	};
 	R.forEach((r, i) => {
 		if (!participa(r)) hecho[i] = true;
 	});
@@ -739,8 +849,9 @@ function calcular({ reglas: R, metodos: M, params, empresas, gn, escenario = "PR
 	for (const p of pasadas) {
 		R.forEach((r, i) => {
 			const m = M[r.metodo];
-			if (!m || m.orden !== p || hecho[i]) return;
-			let res = evaluarMetodoV2(metodoV1aV2(m), {
+			if (!m || ordenDe(m) !== p || hecho[i]) return;
+			const mv2 = metodoV1aV2(m);
+			const ctx = {
 				regla: r,
 				param: params[r.empresa],
 				gn,
@@ -750,10 +861,23 @@ function calcular({ reglas: R, metodos: M, params, empresas, gn, escenario = "PR
 				grupo,
 				refConcepto,
 				cargoFijoDemas,
-				serieVenta
-			});
-			if (escenario === "CAUSADO") {
-				const esVentaODerivada = m.op === "formula_venta" || m.op === "derivada";
+				serieVenta,
+				ventaAcum
+			};
+			let res = evaluarMetodoV2(mv2, ctx);
+			const porPiezas = !!(m.pasos && m.pasos.length) && (mv2.combinar === "suma" || mv2.pasos.length === 1);
+			if (escenario === "CAUSADO" && porPiezas) {
+				const pt = evaluarPartesV2(mv2, ctx);
+				const modo = r.causado ?? "igual";
+				const restoCausado = !pt.hayResto ? 0 : modo === "real" && pt.hayPropio ? 0 : llevarACausado(pt.resto, modo, params[r.empresa], {
+					esVentaODerivada: false,
+					diaDelCorte,
+					diasDelMes,
+					asentadoAlCorte: r.acum
+				});
+				res = pt.propio + restoCausado;
+			} else if (escenario === "CAUSADO") {
+				const esVentaODerivada = m.op === "formula_venta" || m.op === "derivada" || m.op === "proporcion_venta_mes";
 				res = llevarACausado(res, r.causado ?? "igual", params[r.empresa], {
 					esVentaODerivada,
 					diaDelCorte,
@@ -832,7 +956,33 @@ function calcularEscenarios(opts) {
 //#region src/pages/proyeccion-gyp/ventaSim.ts
 /** Empresas sin venta propia: el SIM no las trae y no se espera (Prisma: Colocación derivada). */
 const SIN_VENTA_SIM = ["Prisma"];
-function resumenVentaSim(fuente, params, empresas, corte) {
+/** Lee la elección de una fila de `proyeccion_config`; sin la columna o con otro valor, 'sim'. */
+function fuenteVentaDeConfig(row) {
+	return (row && typeof row === "object" ? row.fuente_venta : void 0) === "mayor" ? "mayor" : "sim";
+}
+/**
+* Parámetros que ve el motor según la elección. Con 'mayor' se quita la venta
+* del SIM de cada empresa (`ventaSim: undefined`), y el motor vuelve a la
+* fórmula del aplicativo. Con 'sim' se devuelven tal cual. No muta la entrada.
+*/
+function aplicarFuenteVenta(params, fuente) {
+	if (fuente !== "mayor") return params;
+	const out = {};
+	for (const [e, p] of Object.entries(params)) out[e] = {
+		...p,
+		ventaSim: void 0
+	};
+	return out;
+}
+function resumenVentaSim(fuente, params, empresas, corte, elegida = "sim") {
+	if (elegida === "mayor") return {
+		conSim: [],
+		sinDatoSim: [],
+		aplicativo: empresas.filter((e) => !SIN_VENTA_SIM.includes(e)),
+		atrasadas: [],
+		avisos: [],
+		elegida
+	};
 	const conSim = [];
 	const sinDatoSim = [];
 	const aplicativo = [];
@@ -859,7 +1009,153 @@ function resumenVentaSim(fuente, params, empresas, corte) {
 		sinDatoSim,
 		aplicativo,
 		atrasadas,
-		avisos
+		avisos,
+		elegida
+	};
+}
+Object.fromEntries([
+	{
+		tipo: "mes_registrado",
+		grupo: "Del mes en curso",
+		etiqueta: "Lo registrado en el mes",
+		clase: "escala",
+		usaMeses: true,
+		ayuda: "Lo que ya registró la cuenta en el mes, al corte. En el Causado es lo registrado en el Mayor."
+	},
+	{
+		tipo: "ritmo_dias",
+		grupo: "Del mes en curso",
+		etiqueta: "Ritmo diario × días que faltan",
+		clase: "escala",
+		usaMeses: false,
+		ayuda: "Lo registrado ÷ días transcurridos, por los días hábiles que faltan (todos, sin los de cierre o solo los de cierre), con o sin el factor del mes. En el Causado vale 0."
+	},
+	{
+		tipo: "pct_venta_mes",
+		grupo: "Del mes en curso",
+		etiqueta: "% de la venta según lo que va del mes",
+		clase: "escala",
+		usaMeses: true,
+		ayuda: "Lo registrado ÷ la venta registrada en el mes × la venta proyectada. Sigue a la venta elegida (SIM o Mayor) sin mover el margen. En el Causado es lo registrado."
+	},
+	{
+		tipo: "pct_venta",
+		grupo: "De la venta",
+		etiqueta: "Un % de la venta proyectada",
+		clase: "pct",
+		usaMeses: false,
+		ayuda: "La venta va en negativo (es crédito): para un gasto que sale de la venta, réstala."
+	},
+	{
+		tipo: "ratio_venta",
+		grupo: "De la venta",
+		etiqueta: "Proporción histórica de la venta",
+		clase: "escala",
+		usaMeses: true,
+		ayuda: "Lo que pesó la cuenta sobre la venta en los últimos N meses × la venta proyectada."
+	},
+	{
+		tipo: "promedio",
+		grupo: "De la historia",
+		etiqueta: "Promedio de N meses",
+		clase: "escala",
+		usaMeses: true,
+		ayuda: "Promedio de los últimos N meses cerrados."
+	},
+	{
+		tipo: "tipico_cuentas",
+		grupo: "De la historia",
+		etiqueta: "Lo típico (mediana de N meses)",
+		clase: "escala",
+		usaMeses: true,
+		ayuda: "Mediana de los últimos N meses: un mes raro no la mueve."
+	},
+	{
+		tipo: "ultimo",
+		grupo: "De la historia",
+		etiqueta: "Último mes cerrado",
+		clase: "escala",
+		usaMeses: false,
+		ayuda: "El último mes cerrado con registro."
+	},
+	{
+		tipo: "monto_fijo",
+		grupo: "Otras",
+		etiqueta: "Un monto fijo",
+		clase: "monto",
+		usaMeses: false,
+		ayuda: "Un monto en USD."
+	},
+	{
+		tipo: "presupuesto",
+		grupo: "Otras",
+		etiqueta: "El presupuesto del mes",
+		clase: "escala",
+		usaMeses: false,
+		ayuda: "El presupuesto del concepto en el mes."
+	},
+	{
+		tipo: "pct_reglas",
+		grupo: "Otras",
+		etiqueta: "Un % de lo que calcula otro concepto",
+		clase: "pct",
+		usaMeses: false,
+		ayuda: "Toma lo que calculan las reglas de ese concepto en la misma empresa."
+	},
+	{
+		tipo: "pct_grupo",
+		grupo: "Otras",
+		etiqueta: "Un % de un total del P&L",
+		clase: "pct",
+		usaMeses: false,
+		ayuda: "Ventas, Gastos Operativos, Otros/Intereses/Depreciación o el Semi Neto."
+	},
+	{
+		tipo: "cargo_fijo_demas",
+		grupo: "Otras",
+		etiqueta: "Cargo Fijo de las demás empresas",
+		clase: "ninguno",
+		usaMeses: false,
+		ayuda: "Menos la suma del Cargo Fijo de las demás empresas (la Colocación de Prisma)."
+	}
+].map((i) => [i.tipo, i]));
+/** Fila de `proyeccion_metodo` → método. Con `pasos`, suma sus piezas. */
+function metodoDeFila(row) {
+	const m = {
+		id: row.id,
+		nombre: row.nombre,
+		op: row.operacion,
+		base: row.base,
+		valor: row.valor == null ? null : Number(row.valor),
+		invertir: !!row.invertir,
+		orden: row.turno,
+		fijo: !!row.de_fabrica
+	};
+	const pasos = Array.isArray(row.pasos) ? row.pasos : [];
+	return pasos.length ? {
+		...m,
+		pasos,
+		combinar: "suma",
+		orden: turnoDePasos(pasos)
+	} : m;
+}
+/** Identificador de método de una fórmula propia (`proyeccion_regla.metodo`). */
+const idMetodoDeFormula = (idFormula) => "f" + idFormula;
+/** Fila de `proyeccion_formula` → método (null si no tiene piezas o está borrada). */
+function metodoDeFormula(row) {
+	const pasos = Array.isArray(row.pasos) ? row.pasos : [];
+	if (!pasos.length || row.eliminada) return null;
+	return {
+		id: idMetodoDeFormula(row.id),
+		nombre: row.nombre,
+		op: "sumar",
+		base: "ninguna",
+		valor: null,
+		invertir: false,
+		orden: turnoDePasos(pasos),
+		fijo: false,
+		pasos,
+		combinar: "suma"
 	};
 }
 //#endregion
@@ -1066,6 +1362,16 @@ const METODOS_BASE = {
 		orden: 3,
 		fijo: true
 	},
+	m_venta_mes: {
+		id: "m_venta_mes",
+		nombre: "Proporción de la venta en el mes",
+		op: "proporcion_venta_mes",
+		base: "venta",
+		valor: null,
+		invertir: false,
+		orden: 3,
+		fijo: true
+	},
 	m_derivada: {
 		id: "m_derivada",
 		nombre: "Derivada (Cargo Fijo)",
@@ -1113,19 +1419,18 @@ async function cargarInsumos(db, periodo, gn = 9) {
 		if (row.corte && (!corte || row.corte > corte)) corte = row.corte;
 	}
 	if (Object.keys(params).length === 0) throw new Error(`sin parámetros para ${periodo}: no se publica con datos incompletos.`);
+	const { data: cfg } = await db.from("proyeccion_config").select("*").eq("id", 1).maybeSingle();
+	const fuenteVentaProyectada = fuenteVentaDeConfig(cfg);
+	const paramsMotor = aplicarFuenteVenta(params, fuenteVentaProyectada);
 	const metodos = {};
+	for (const m of Object.values(METODOS_BASE)) metodos[m.id] = { ...m };
 	const { data: mr } = await db.from("proyeccion_metodo").select("*").eq("activo", true);
-	if (mr && mr.length) for (const row of mr) metodos[row.id] = {
-		id: row.id,
-		nombre: row.nombre,
-		op: row.operacion,
-		base: row.base,
-		valor: row.valor,
-		invertir: row.invertir,
-		orden: row.turno,
-		fijo: row.de_fabrica
-	};
-	else for (const m of Object.values(METODOS_BASE)) metodos[m.id] = { ...m };
+	for (const row of mr ?? []) metodos[row.id] = metodoDeFila(row);
+	const { data: fr } = await db.from("proyeccion_formula").select("*").eq("de_fabrica", false);
+	for (const row of fr ?? []) {
+		const m = metodoDeFormula(row);
+		if (m) metodos[m.id] = m;
+	}
 	const { data: rr, error: eRegla } = await db.from("proyeccion_regla").select("*").eq("periodo", periodo).eq("activa", true);
 	if (eRegla) throw new Error("No se pudieron leer las reglas: " + eRegla.message);
 	const reglasBase = (rr ?? []).filter((r) => !r.eliminada);
@@ -1177,7 +1482,7 @@ async function cargarInsumos(db, periodo, gn = 9) {
 			empresa: r.empresa,
 			concepto: r.concepto,
 			grupo: r.grupo_pl,
-			metodo: r.metodo,
+			metodo: r.formula_id != null ? idMetodoDeFormula(r.formula_id) : r.metodo,
 			valor: r.valor,
 			n: r.n ?? null,
 			nombre: r.nombre ?? null,
@@ -1201,12 +1506,13 @@ async function cargarInsumos(db, periodo, gn = 9) {
 	return {
 		reglas,
 		metodos,
-		params,
+		params: paramsMotor,
 		empresas: EMPRESAS,
 		gn,
 		corte,
 		diaDelCorte,
-		diasDelMes
+		diasDelMes,
+		fuenteVentaProyectada
 	};
 }
 //#endregion
@@ -1629,8 +1935,8 @@ serve(async (req) => {
 					const rv = resumenVentaSim(calcular({
 						...insumos,
 						escenario: "PROYECCION"
-					}).fuenteVenta, insumos.params, insumos.empresas, insumos.corte);
-					mensajeVenta = "venta proyectada: SIM en " + (rv.conSim.join(", ") || "ninguna") + "; en 0 (SIM vacío) en " + (rv.sinDatoSim.join(", ") || "ninguna") + "; aplicativo en " + (rv.aplicativo.join(", ") || "ninguna") + "." + (rv.avisos.length ? " " + rv.avisos.join(" ") : "");
+					}).fuenteVenta, insumos.params, insumos.empresas, insumos.corte, insumos.fuenteVentaProyectada);
+					mensajeVenta = rv.elegida === "mayor" ? "venta proyectada: Mayor (elegida en Parámetros) en " + (rv.aplicativo.join(", ") || "ninguna") + "." : "venta proyectada: SIM en " + (rv.conSim.join(", ") || "ninguna") + "; en 0 (SIM vacío) en " + (rv.sinDatoSim.join(", ") || "ninguna") + "; aplicativo en " + (rv.aplicativo.join(", ") || "ninguna") + "." + (rv.avisos.length ? " " + rv.avisos.join(" ") : "");
 					log.push(mensajeVenta);
 				} catch (_e) {}
 			} else log.push(`filas recibidas en el body: ${filas.length} (no se recalcula).`);

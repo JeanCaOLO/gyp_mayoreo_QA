@@ -33,7 +33,22 @@ export type {
 } from '../../../src/pages/proyeccion-gyp/engine.ts';
 
 // Venta proyectada del SIM (4-dic-2026): el mismo resumen/aviso que la pantalla.
-export { resumenVentaSim } from '../../../src/pages/proyeccion-gyp/ventaSim.ts';
+export {
+  resumenVentaSim,
+  aplicarFuenteVenta,
+  fuenteVentaDeConfig,
+  type FuenteVentaProyectada,
+} from '../../../src/pages/proyeccion-gyp/ventaSim.ts';
+
+// Fórmulas por piezas (11-dic-2026): la corrida lee los métodos editados y las
+// fórmulas propias con las mismas funciones que la pantalla (data.ts).
+export {
+  metodoDeFila,
+  metodoDeFormula,
+  idMetodoDeFormula,
+  type FilaMetodo,
+  type FilaFormula,
+} from '../../../src/pages/proyeccion-gyp/piezas.ts';
 
 // Reglas condicionales: la corrida programada lee la condición igual que la
 // pantalla (data.ts), con la misma función.

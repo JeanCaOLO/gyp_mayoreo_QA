@@ -766,9 +766,12 @@ serve(async (req: Request) => {
         log.push(`recálculo server-side ok: ${filas.length} filas de los dos escenarios.`);
         try {
           const proy = calcular({ ...insumos, escenario: "PROYECCION" });
-          const rv = resumenVentaSim(proy.fuenteVenta, insumos.params, insumos.empresas, insumos.corte);
-          mensajeVenta =
-            "venta proyectada: SIM en " + (rv.conSim.join(", ") || "ninguna") +
+          const rv = resumenVentaSim(
+            proy.fuenteVenta, insumos.params, insumos.empresas, insumos.corte, insumos.fuenteVentaProyectada,
+          );
+          mensajeVenta = rv.elegida === "mayor"
+            ? "venta proyectada: Mayor (elegida en Parámetros) en " + (rv.aplicativo.join(", ") || "ninguna") + "."
+            : "venta proyectada: SIM en " + (rv.conSim.join(", ") || "ninguna") +
             "; en 0 (SIM vacío) en " + (rv.sinDatoSim.join(", ") || "ninguna") +
             "; aplicativo en " + (rv.aplicativo.join(", ") || "ninguna") + "." +
             (rv.avisos.length ? " " + rv.avisos.join(" ") : "");

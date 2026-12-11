@@ -51,7 +51,10 @@ export type Operacion =
   | 'mediana'
   | 'ultimo'
   | 'ratio_venta'
-  | 'presupuesto';
+  | 'presupuesto'
+  // 11-dic-2026: % de la venta según lo que va del mes (costo ÷ venta del mes ×
+  // venta proyectada). Sigue a la venta elegida (SIM o Mayor) sin mover el margen.
+  | 'proporcion_venta_mes';
 
 export type GrupoPL = 'VENTAS' | 'GOP' | 'GANOP' | 'SEMI';
 
@@ -273,7 +276,30 @@ export type OpPaso =
   | 'sumar'
   | 'restar'
   | 'componentes'
-  | 'derivada';
+  | 'derivada'
+  // Piezas del mes en curso (11-dic-2026). Con ellas la «Fórmula de venta» se
+  // arma por piezas y Control la puede editar sin tocar el código:
+  //   acumulado_mes        → lo registrado en el mes al corte
+  //   ritmo_mes            → ritmo diario × días que faltan (todos, sin los de
+  //                          cierre o solo los de cierre, con o sin factor)
+  //   proporcion_venta_mes → lo registrado ÷ la venta registrada × la venta proyectada
+  // En el CAUSADO son su propio causado: lo registrado al corte (el ritmo, 0).
+  | 'acumulado_mes'
+  | 'ritmo_mes'
+  | 'proporcion_venta_mes';
+
+/**
+ * Operaciones que ya son su propio causado (§E): en el escenario CAUSADO no se
+ * les aplica el modo de causado de la regla. Las piezas del mes devuelven lo
+ * registrado al corte; la fórmula de venta y la derivada, como siempre.
+ */
+export const OPS_SU_PROPIO_CAUSADO: readonly OpPaso[] = [
+  'formula_venta',
+  'derivada',
+  'acumulado_mes',
+  'ritmo_mes',
+  'proporcion_venta_mes',
+];
 
 /** Modos de causado (§E). No aplica a formula_venta ni derivada. */
 export type Causado = 'igual' | 'habiles' | 'calendario' | 'real';
@@ -333,6 +359,22 @@ export interface Paso {
   /** meses a mirar; default 9. */
   n: number | null;
   invertir: boolean;
+  /**
+   * Opciones de las piezas (11-dic-2026). Todas opcionales: los métodos de
+   * siempre no las llevan y su aritmética no cambia.
+   *  - escala: multiplica la pieza (1 = 100 %). Para las piezas de historia,
+   *    presupuesto y del mes, que no usan `valor`.
+   *  - dias / cierre / conFactor: qué días cuenta `ritmo_mes` ('restantes' =
+   *    todos los que faltan; 'normales' = los que faltan sin los `cierre` días
+   *    de cierre; 'cierre' = solo esos) y si los multiplica por el factor del mes.
+   *  - respaldo: `acumulado_mes` sin movimiento en el mes usa el promedio de N
+   *    meses (lo que hace la fórmula de venta).
+   */
+  escala?: number | null;
+  dias?: 'restantes' | 'normales' | 'cierre';
+  cierre?: number | null;
+  conFactor?: boolean;
+  respaldo?: boolean;
 }
 
 export interface MetodoV2 {
@@ -379,6 +421,7 @@ export const OPS: Record<Operacion, string> = {
   ultimo: 'Último mes cerrado',
   ratio_venta: 'Proporción histórica de la venta',
   presupuesto: 'Presupuesto del mes',
+  proporcion_venta_mes: 'Proporción de la venta en el mes',
 };
 
 export const BASES: Record<string, string> = {
@@ -421,6 +464,43 @@ const TURNO_DE_BASE: Record<string, number> = { ninguna: 2, venta: 3, semineto: 
 
 /** Turno sugerido según la base. g:* y c:* → 4. */
 export const turnoSugerido = (b: string): number => TURNO_DE_BASE[b] || 4;
+
+/**
+ * Turno de un paso según lo que necesita leer (§C). Una pieza solo puede leer
+ * lo que se calculó en turnos anteriores, así que el turno de un método por
+ * piezas es el MAYOR de sus pasos. Coincide con el de los métodos de fábrica:
+ * fórmula de venta 1; historia, montos y presupuesto 2; sobre la venta 3;
+ * derivada y sobre otras reglas o grupos 4; sobre el Semi Neto 5.
+ */
+export function turnoDePaso(p: Pick<Paso, 'op' | 'base'>): number {
+  switch (p.op) {
+    case 'formula_venta':
+    case 'acumulado_mes':
+    case 'ritmo_mes':
+      return 1;
+    case 'promedio':
+    case 'mediana':
+    case 'ultimo':
+    case 'presupuesto':
+    case 'valor_fijo':
+      return 2;
+    case 'ratio_venta':
+    case 'proporcion_venta_mes':
+      return 3;
+    case 'derivada':
+      return 4;
+    default: {
+      const ref = p.base?.ref ?? 'ninguna';
+      if (p.base?.origen === 'otra_regla') return 4;
+      return TURNO_DE_BASE[ref] || 4;
+    }
+  }
+}
+
+/** Turno de un método por piezas: el mayor de sus pasos (2 si no tiene ninguno). */
+export function turnoDePasos(pasos: readonly Pick<Paso, 'op' | 'base'>[]): number {
+  return pasos.length ? Math.max(...pasos.map(turnoDePaso)) : 2;
+}
 
 /** País derivado de la empresa (el catálogo no es confiable). */
 export const PAIS: Record<string, string> = {
@@ -569,6 +649,8 @@ export interface CtxPaso {
   cargoFijoDemas: (empresa: string) => number;
   /** serie histórica de la venta de la empresa (para «según la venta»). */
   serieVenta?: (empresa: string) => number[];
+  /** venta registrada en el mes al corte (para «% de la venta según el mes»). */
+  ventaAcum?: (empresa: string) => number;
 }
 
 /** Resuelve el valor de una base plana v1 expresada en una BaseCapas (puente). */
@@ -600,6 +682,8 @@ function evaluarPaso(paso: Paso, acc: number | undefined, valorEfectivo: number 
   const n = paso.n ?? r.n ?? ctx.gn;
   const v = valorEfectivo != null ? valorEfectivo : paso.valor != null ? paso.valor : 0;
   const sg = paso.invertir ? -1 : 1;
+  // Escala de la pieza (1 = 100 %). Sin ella, × 1: los métodos de siempre no cambian.
+  const esc = paso.escala ?? 1;
 
   switch (paso.op) {
     case 'formula_venta':
@@ -608,13 +692,40 @@ function evaluarPaso(paso: Paso, acc: number | undefined, valorEfectivo: number 
       if (ctx.escenario === 'CAUSADO') return r.acum;
       return formulaVenta(r.acum, r.serie, ctx.param, n);
     case 'promedio':
-      return sg * prom(r.serie, n);
+      return sg * prom(r.serie, n) * esc;
     case 'mediana':
-      return sg * mediana(r.serie, n);
+      return sg * mediana(r.serie, n) * esc;
     case 'ultimo':
-      return sg * ultimo(r.serie);
+      return sg * ultimo(r.serie) * esc;
     case 'presupuesto':
-      return sg * (r.presupuesto ?? 0);
+      return sg * (r.presupuesto ?? 0) * esc;
+    case 'acumulado_mes':
+      // CAUSADO: lo registrado al corte, sin respaldo (igual que la fórmula de venta).
+      if (ctx.escenario !== 'CAUSADO' && !r.acum && paso.respaldo) return sg * prom(r.serie, n) * esc;
+      return sg * r.acum * esc;
+    case 'ritmo_mes': {
+      // CAUSADO: al corte no quedan días por proyectar.
+      if (ctx.escenario === 'CAUSADO') return 0;
+      const q = ctx.param;
+      const k = paso.cierre ?? 5;
+      const rest = q.dias - q.trans;
+      const ritmo = q.trans ? r.acum / q.trans : 0;
+      // Mismas expresiones que `formulaVenta`, para que armada por piezas dé
+      // el mismo número al céntimo.
+      const d = paso.dias === 'normales' ? (rest - k > 0 ? rest - k : 0) : paso.dias === 'cierre' ? Math.min(rest, k) : rest;
+      return sg * (ritmo * d * (paso.conFactor ? q.factor : 1)) * esc;
+    }
+    case 'proporcion_venta_mes': {
+      // CAUSADO: lo registrado al corte (la venta causada es la registrada).
+      if (ctx.escenario === 'CAUSADO') return sg * r.acum * esc;
+      const vp = ctx.venta[r.empresa] || 0;
+      const va = ctx.ventaAcum?.(r.empresa) ?? 0;
+      if (va && r.acum) return sg * (r.acum / va) * vp * esc;
+      // Sin movimiento en el mes: la proporción histórica (como ratio_venta).
+      const sv = sumaN(ctx.serieVenta?.(r.empresa) ?? [], n);
+      if (sv === 0) return 0;
+      return sg * (sumaN(r.serie, n) / sv) * vp * esc;
+    }
     case 'valor_fijo':
       return sg * v;
     case 'ratio_venta': {
@@ -623,7 +734,7 @@ function evaluarPaso(paso: Paso, acc: number | undefined, valorEfectivo: number 
       // la fórmula de venta corre en el turno 1 y esta operación en el 3.
       const sumaVenta = sumaN(ctx.serieVenta?.(r.empresa) ?? [], n);
       if (sumaVenta === 0) return 0;
-      return sg * (sumaN(r.serie, n) / sumaVenta) * (ctx.venta[r.empresa] || 0);
+      return sg * (sumaN(r.serie, n) / sumaVenta) * (ctx.venta[r.empresa] || 0) * esc;
     }
     case 'derivada':
       return -ctx.cargoFijoDemas(r.empresa);
@@ -679,6 +790,35 @@ export function evaluarMetodoV2(m: MetodoV2, ctx: CtxPaso): number {
     acc = evaluarPaso(paso, acc, valorEfectivo, ctx);
   }
   return acc ?? 0;
+}
+
+/**
+ * Un método por piezas, separado en lo que ya es su propio causado (piezas del
+ * mes, fórmula de venta, derivada) y lo demás. En el escenario CAUSADO el modo
+ * de causado de la regla se aplica solo a lo demás: «lo registrado en el mes»
+ * no se prorratea. Solo para métodos que SUMAN sus piezas (o de una sola).
+ */
+export function evaluarPartesV2(
+  m: MetodoV2,
+  ctx: CtxPaso,
+): { propio: number; resto: number; hayPropio: boolean; hayResto: boolean } {
+  const unSoloPaso = m.pasos.length === 1;
+  let propio = 0;
+  let resto = 0;
+  let hayPropio = false;
+  let hayResto = false;
+  for (const paso of m.pasos) {
+    const v = unSoloPaso ? (ctx.regla.valor != null ? ctx.regla.valor : paso.valor) : paso.valor;
+    const x = evaluarPaso(paso, undefined, v, ctx);
+    if (OPS_SU_PROPIO_CAUSADO.includes(paso.op)) {
+      propio += x;
+      hayPropio = true;
+    } else {
+      resto += x;
+      hayResto = true;
+    }
+  }
+  return { propio, resto, hayPropio, hayResto };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -767,7 +907,10 @@ export function calcular({
     return e === 'AMBOS' || e === escenario;
   };
 
-  const pasadas = [...new Set(Object.values(M).map((m) => m.orden))].sort((a, b) => a - b);
+  // Un método por piezas va en el turno que piden sus piezas (§C), aunque la
+  // fila diga otro: así una pieza nunca lee algo que todavía no se calculó.
+  const ordenDe = (m: Metodo): number => (m.pasos && m.pasos.length ? turnoDePasos(m.pasos) : m.orden);
+  const pasadas = [...new Set(Object.values(M).map(ordenDe))].sort((a, b) => a - b);
 
   // Foto de grupo/agg por turno (§C). Se reasignan ENTEROS en recalcular() al
   // cerrar cada turno; nunca se mutan a mitad de turno. Las bases de solo grupo
@@ -818,6 +961,22 @@ export function calcular({
   // Serie de venta de la empresa (la de su regla de Ventas) para «según la venta».
   const serieVenta = (empresa: string): number[] =>
     R.find((x) => x.empresa === empresa && x.concepto === 'Ventas')?.serie ?? [];
+
+  // Venta registrada en el mes al corte (para «% de la venta según el mes»).
+  // Una vez por cuenta: dos reglas de Ventas sobre la misma Combinada (un
+  // ajuste) no duplican lo registrado.
+  const ventaAcumCache: Record<string, number> = {};
+  const ventaAcum = (empresa: string): number => {
+    if (ventaAcumCache[empresa] !== undefined) return ventaAcumCache[empresa];
+    const vistas = new Set<string>();
+    let t = 0;
+    for (const x of R) {
+      if (x.empresa !== empresa || x.concepto !== 'Ventas' || !participa(x) || vistas.has(x.combinada)) continue;
+      vistas.add(x.combinada);
+      t += x.acum || 0;
+    }
+    return (ventaAcumCache[empresa] = t);
+  };
 
   // CP-49: las reglas que no participan en este escenario quedan en 0 y marcadas
   // `hecho` desde el inicio. Así no entran en ningún turno (su aporte es nulo)
@@ -892,7 +1051,7 @@ export function calcular({
     // modo que permutar las reglas del turno da el mismo resultado (§C, 12.5).
     R.forEach((r, i) => {
       const m = M[r.metodo];
-      if (!m || m.orden !== p || hecho[i]) return;
+      if (!m || ordenDe(m) !== p || hecho[i]) return;
 
       const mv2 = metodoV1aV2(m);
       const ctx: CtxPaso = {
@@ -906,15 +1065,35 @@ export function calcular({
         refConcepto,
         cargoFijoDemas,
         serieVenta,
+        ventaAcum,
       };
       let res = evaluarMetodoV2(mv2, ctx);
+      const porPiezas = !!(m.pasos && m.pasos.length) && (mv2.combinar === 'suma' || mv2.pasos.length === 1);
 
       // §H · Escenario CAUSADO: a cada método se le aplica el modo de causado
       // del §E (regla.causado, default 'igual') SALVO la fórmula de venta y la
       // derivada, que ya son su propio causado (Requirement 13.3). La fórmula de
       // venta en CAUSADO ya devolvió el acumulado dentro de `evaluarPaso`.
-      if (escenario === 'CAUSADO') {
-        const esVentaODerivada = m.op === 'formula_venta' || m.op === 'derivada';
+      if (escenario === 'CAUSADO' && porPiezas) {
+        // Método por piezas: lo registrado en el mes (y la derivada) no se
+        // prorratea; el modo de causado se aplica solo al resto de las piezas.
+        // Con «lo realmente registrado» el resto no suma: ese registrado ya lo
+        // aporta la pieza del mes, y sin pieza del mes es lo asentado al corte.
+        const pt = evaluarPartesV2(mv2, ctx);
+        const modo = r.causado ?? CAUSADO_DEFAULT;
+        const restoCausado = !pt.hayResto
+          ? 0
+          : modo === 'real' && pt.hayPropio
+            ? 0
+            : llevarACausado(pt.resto, modo, params[r.empresa], {
+                esVentaODerivada: false,
+                diaDelCorte,
+                diasDelMes,
+                asentadoAlCorte: r.acum,
+              });
+        res = pt.propio + restoCausado;
+      } else if (escenario === 'CAUSADO') {
+        const esVentaODerivada = m.op === 'formula_venta' || m.op === 'derivada' || m.op === 'proporcion_venta_mes';
         res = llevarACausado(res, r.causado ?? CAUSADO_DEFAULT, params[r.empresa], {
           esVentaODerivada,
           diaDelCorte,

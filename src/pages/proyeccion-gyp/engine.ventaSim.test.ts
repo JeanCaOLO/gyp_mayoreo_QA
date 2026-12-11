@@ -23,7 +23,7 @@ import {
   type Parametro,
 } from './engine';
 import { REGLAS_SEED, METODOS_BASE, PARAMS_SEED, EMPRESAS } from './seed';
-import { resumenVentaSim } from './ventaSim';
+import { resumenVentaSim, aplicarFuenteVenta, fuenteVentaDeConfig } from './ventaSim';
 import { SERIE_ORACULO_7OCT, type SerieCuenta } from './series';
 
 const GN = 9;
@@ -257,5 +257,98 @@ describe('ventaSimDeFila — lectura de la columna de Supabase', () => {
     expect(ventaSimDeParametro({ periodo: '2026-12', empresa: 'Beval' })).toBeUndefined();
     expect(ventaSimDeParametro({ venta_proyectada_sim: null })).toBeNull();
     expect(ventaSimDeParametro({ venta_proyectada_sim: '1075559.33' })).toBe(1075559.33);
+  });
+});
+
+describe('Venta Proyectada: SIM o Mayor (elegida en Parámetros)', () => {
+  const extra: Record<string, Partial<Parametro>> = {};
+  for (const e of EMPRESAS) if (e !== 'Prisma') extra[e] = { ventaSim: 1_000_000 + e.length, ventaSimCorte: '2026-12-03' };
+  const pSim = armarParams(extra);
+  const pMayor = aplicarFuenteVenta(pSim, 'mayor');
+
+  it('fuenteVentaDeConfig: solo "mayor" elige el Mayor; lo demás (sin columna, NULL, basura) es SIM', () => {
+    expect(fuenteVentaDeConfig({ fuente_venta: 'mayor' })).toBe('mayor');
+    expect(fuenteVentaDeConfig({ fuente_venta: 'sim' })).toBe('sim');
+    expect(fuenteVentaDeConfig({ periodo_trabajo: '2026-12' })).toBe('sim');
+    expect(fuenteVentaDeConfig({ fuente_venta: null })).toBe('sim');
+    expect(fuenteVentaDeConfig({ fuente_venta: 'MAYOR ' })).toBe('sim');
+    expect(fuenteVentaDeConfig(null)).toBe('sim');
+  });
+
+  it('aplicarFuenteVenta: "sim" devuelve los mismos parámetros; "mayor" quita la venta del SIM sin mutar la entrada', () => {
+    expect(aplicarFuenteVenta(pSim, 'sim')).toBe(pSim);
+    for (const e of EMPRESAS) {
+      expect(pMayor[e].ventaSim).toBeUndefined();
+      expect(pMayor[e].dias).toBe(pSim[e].dias);
+      expect(pMayor[e].tasa).toBe(pSim[e].tasa);
+    }
+    expect(pSim.Beval.ventaSim).toBe(1_000_005);
+  });
+
+  it('Mayor: el proyectado es idéntico al de antes del SIM (fórmula del aplicativo), aun con SIM cargado', () => {
+    const sinSim = base(armarParams());
+    const mayor = base(pMayor);
+    expect(mayor.val).toEqual(sinSim.val);
+    for (const e of EMPRESAS) expect(mayor.fuenteVenta?.[e]).toBe('aplicativo');
+  });
+
+  it('SIM: la venta de cada empresa es −ventaSim y sus dependientes (Merma, Semi Neto) salen de ella', () => {
+    const sim = base(pSim);
+    const mayor = base(pMayor);
+    for (const e of EMPRESAS) {
+      if (e === 'Prisma') continue;
+      expect(sim.venta[e]).toBeCloseTo(-(1_000_000 + e.length), 6);
+      expect(sim.fuenteVenta?.[e]).toBe('SIM');
+    }
+    const [iMerma] = idx(reglas, 'Beval', 'Merma');
+    const pct = reglas[iMerma].valor ?? metodos.m_pct_venta.valor ?? 0;
+    expect(sim.val[iMerma]).toBeCloseTo(pct * 1_000_005, 6);
+    expect(mayor.val[iMerma]).toBeCloseTo(-pct * mayor.venta.Beval, 6);
+    expect(sim.agg.Beval.sn).not.toBeCloseTo(mayor.agg.Beval.sn, 0);
+  });
+
+  it('el causado es el mismo con SIM y con Mayor', () => {
+    const a = calcularEscenarios({ reglas, metodos, params: pSim, empresas: EMPRESAS, gn: GN });
+    const b = calcularEscenarios({ reglas, metodos, params: pMayor, empresas: EMPRESAS, gn: GN });
+    expect(b.causado.val).toEqual(a.causado.val);
+    expect(a.proyeccion.val).not.toEqual(b.proyeccion.val);
+  });
+
+  it('resumenVentaSim con Mayor: sin avisos del SIM y todas (menos Prisma) en la fórmula', () => {
+    const r = base(pMayor);
+    const s = resumenVentaSim(r.fuenteVenta, pSim, EMPRESAS, '2026-12-09', 'mayor');
+    expect(s.elegida).toBe('mayor');
+    expect(s.avisos).toEqual([]);
+    expect(s.conSim).toEqual([]);
+    expect(s.aplicativo).toEqual(EMPRESAS.filter((e) => e !== 'Prisma'));
+    expect(resumenVentaSim(base(pSim).fuenteVenta, pSim, EMPRESAS, '2026-12-03').elegida).toBe('sim');
+  });
+});
+
+describe('Si Control cambia el método de la regla de Ventas, todo lo que depende de la venta lo sigue', () => {
+  it('Mayor: con «promedio» en la regla de Ventas, la venta y la Merma salen del nuevo método', () => {
+    const rs = reglas.map((r) => (r.empresa === 'Beval' && r.concepto === 'Ventas' ? { ...r, metodo: 'm_promedio' } : r));
+    const antes = base(armarParams());
+    const r = base(armarParams(), rs);
+    const iVentas = idx(rs, 'Beval', 'Ventas');
+    const [iMerma] = idx(rs, 'Beval', 'Merma');
+    expect(sumaDe(r.val, iVentas)).not.toBeCloseTo(sumaDe(antes.val, iVentas), 0);
+    expect(r.venta.Beval).toBeCloseTo(sumaDe(r.val, iVentas), 6);
+    const pct = rs[iMerma].valor ?? metodos.m_pct_venta.valor ?? 0;
+    expect(r.val[iMerma]).toBeCloseTo(-pct * r.venta.Beval, 6);
+  });
+
+  it('SIM: aunque cambie el método, la venta total sigue siendo la del SIM', () => {
+    const rs = reglas.map((r) => (r.empresa === 'Beval' && r.concepto === 'Ventas' ? { ...r, metodo: 'm_promedio' } : r));
+    const r = base(armarParams({ Beval: { ventaSim: SIM_BEVAL } }), rs);
+    expect(r.venta.Beval).toBeCloseTo(-SIM_BEVAL, 6);
+  });
+
+  it('Costo de Ventas con «Fórmula de venta» extrapola su propio acumulado: la venta del SIM no lo mueve', () => {
+    const iCosto = idx(reglas, 'Beval', 'Costo de Ventas');
+    if (iCosto.length === 0) return; // la foto del 7-oct no trae la regla
+    const sin = base(armarParams());
+    const con = base(armarParams({ Beval: { ventaSim: SIM_BEVAL } }));
+    expect(sumaDe(con.val, iCosto)).toBeCloseTo(sumaDe(sin.val, iCosto), 6);
   });
 });
