@@ -25,8 +25,36 @@ import {
 } from '@/pages/catalogo/masivo';
 import { traerTodo } from '@/lib/traerTodo';
 import { ValidacionCatalogo } from '@/pages/catalogo/components/ValidacionCatalogo';
+import { NO_DEFINIDO, departamentoDe, descripcionDe } from '@/pages/configuracion/homologacion';
+import type { HomologacionCC } from '@/types';
 
 const PAGE_SIZE = 50;
+
+/**
+ * Departamento y descripción del centro de costo de la cuenta, leídos de la
+ * homologación por (centro, compañía). Se editan en Configuración → Ubicación →
+ * Homologación; el catálogo no los guarda.
+ */
+function CeldasHomologacion({ mapa, disponible, centroId, companiaId }: {
+  mapa: Map<string, HomologacionCC>;
+  /** false = la tabla no se pudo leer: se muestra "—", nunca "No definido". */
+  disponible: boolean;
+  centroId: string | null;
+  companiaId: string | null;
+}) {
+  const depto = disponible ? departamentoDe(mapa, centroId, companiaId) : '';
+  const desc = disponible ? descripcionDe(mapa, centroId, companiaId) : '';
+  return (
+    <>
+      <td className={`py-3 pr-4 whitespace-nowrap text-xs ${depto === NO_DEFINIDO ? 'text-slate-400 italic' : 'text-slate-600'}`}>
+        {depto || <span className="text-slate-400 italic">—</span>}
+      </td>
+      <td className="py-3 pr-4 whitespace-nowrap text-xs text-slate-600">
+        {desc || <span className="text-slate-400 italic">—</span>}
+      </td>
+    </>
+  );
+}
 
 /** Organizaciones, países, compañías y centros de costo frescos de la base. */
 async function traerResolvedores(): Promise<{ resolvedores: Resolvedores; nombres: Map<string, string> }> {
@@ -79,6 +107,7 @@ export default function CatalogoPage() {
   const [filtroPais, setFiltroPais] = useState('');
   const [filtroCompania, setFiltroCompania] = useState('');
   const [filtroCentroCosto, setFiltroCentroCosto] = useState('');
+  const [filtroDepartamento, setFiltroDepartamento] = useState('');
   const [page, setPage] = useState(0);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<CatalogoItem | null>(null);
@@ -106,7 +135,7 @@ export default function CatalogoPage() {
   const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { isAdmin, user } = useAuth();
   const { addToast } = useToast();
-  const { organizaciones, paises, companias, centrosCostos, organizacionesMap, paisesMap, companiasMap, centrosCostosMap } = useUbicaciones();
+  const { organizaciones, paises, companias, centrosCostos, homologaciones, organizacionesMap, paisesMap, companiasMap, centrosCostosMap, homologacionMap, homologacionDisponible } = useUbicaciones();
   const { isSuperAdmin, userScope, canEdit, canDelete } = usePermissions();
   const canWrite = canEdit;
 
@@ -134,6 +163,10 @@ export default function CatalogoPage() {
   const clasificaciones1 = useMemo(() => [...new Set(items.map((i) => i.clasificacion_1).filter(Boolean))].sort(), [items]);
   const clasificaciones2 = useMemo(() => [...new Set(items.map((i) => i.clasificacion_2).filter(Boolean))].sort(), [items]);
   const comercializadoras = useMemo(() => [...new Set(items.map((i) => i.comercializadora).filter(Boolean))].sort(), [items]);
+  const departamentos = useMemo(
+    () => [...new Set([...homologaciones.map((h) => h.departamento), NO_DEFINIDO])].sort((a, b) => a.localeCompare(b, 'es')),
+    [homologaciones],
+  );
 
   const filtered = useMemo(() => {
     return items.filter((item) => {
@@ -154,9 +187,11 @@ export default function CatalogoPage() {
       const matchesPais = !filtroPais || item.pais_id === filtroPais;
       const matchesCompania = !filtroCompania || item.compania_id === filtroCompania;
       const matchesCentroCosto = !filtroCentroCosto || item.centro_costo_id === filtroCentroCosto;
-      return matchesSearch && matchesClas && matchesClas1 && matchesClas2 && matchesCom && matchesEstado && matchesOrganizacion && matchesPais && matchesCompania && matchesCentroCosto;
+      const matchesDepartamento = !filtroDepartamento || !homologacionDisponible
+        || departamentoDe(homologacionMap, item.centro_costo_id, item.compania_id) === filtroDepartamento;
+      return matchesSearch && matchesClas && matchesClas1 && matchesClas2 && matchesCom && matchesEstado && matchesOrganizacion && matchesPais && matchesCompania && matchesCentroCosto && matchesDepartamento;
     });
-  }, [items, search, filtroClasificacion, filtroClasificacion1, filtroClasificacion2, filtroComercializadora, filtroEstado, filtroOrganizacion, filtroPais, filtroCompania, filtroCentroCosto]);
+  }, [items, search, filtroClasificacion, filtroClasificacion1, filtroClasificacion2, filtroComercializadora, filtroEstado, filtroOrganizacion, filtroPais, filtroCompania, filtroCentroCosto, filtroDepartamento, homologacionMap, homologacionDisponible]);
 
   const totalPages = Math.ceil(filtered.length / PAGE_SIZE);
   const paginated = filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
@@ -192,6 +227,9 @@ export default function CatalogoPage() {
         'Comercializadora', 'Balance_GyP', 'Clasificacion', 'Clasificacion 1',
         'Clasificacion 2', 'Clasificacion Combinado 1', 'Clasificacion Combinado 2', 'Clasificacion Combinado 3', 'Orden Clasificacion', 'Conversion', 'Activa',
         'Organizacion', 'Pais', 'Compania', 'Centro Costo',
+        // Solo informativas: la actualización masiva no las lee (se editan en
+        // Configuración → Ubicación → Homologación).
+        'Departamento CC', 'Descripcion CC',
       ];
 
       const rows = data.map((item) => [
@@ -216,6 +254,8 @@ export default function CatalogoPage() {
         nombre(item.pais_id),
         nombre(item.compania_id),
         nombre(item.centro_costo_id),
+        homologacionDisponible ? departamentoDe(homologacionMap, item.centro_costo_id as string | null, item.compania_id as string | null) : '',
+        homologacionDisponible ? descripcionDe(homologacionMap, item.centro_costo_id as string | null, item.compania_id as string | null) : '',
       ]);
 
       const ws = xlsx.utils.aoa_to_sheet([headers, ...rows]);
@@ -1007,6 +1047,18 @@ export default function CatalogoPage() {
               <option key={c.id} value={c.id}>{c.nombre}</option>
             ))}
           </select>
+          {homologacionDisponible && (
+            <select
+              value={filtroDepartamento}
+              onChange={(e) => { setFiltroDepartamento(e.target.value); setPage(0); }}
+              className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 outline-none focus:border-emerald-500 min-w-[180px]"
+            >
+              <option value="">Todos los departamentos</option>
+              {departamentos.map((d) => (
+                <option key={d} value={d}>{d}</option>
+              ))}
+            </select>
+          )}
         </div>
 
         {/* Indicador de resultados de búsqueda */}
@@ -1049,6 +1101,8 @@ export default function CatalogoPage() {
                 <th className="py-3 pr-4 font-medium whitespace-nowrap">País</th>
                 <th className="py-3 pr-4 font-medium whitespace-nowrap">Cía.</th>
                 <th className="py-3 pr-4 font-medium whitespace-nowrap">CC</th>
+                <th className="py-3 pr-4 font-medium whitespace-nowrap">Departamento</th>
+                <th className="py-3 pr-4 font-medium whitespace-nowrap">Descripción CC</th>
                 <th className="py-3 pr-4 font-medium whitespace-nowrap">Estado</th>
                 {canWrite && <th className="py-3 pr-4 font-medium whitespace-nowrap">Acciones</th>}
               </tr>
@@ -1057,7 +1111,7 @@ export default function CatalogoPage() {
               {loading ? (
                 Array.from({ length: 8 }).map((_, i) => (
                   <tr key={i} className="border-b border-slate-100">
-                    {Array.from({ length: canWrite ? 21 : 20 }).map((_, j) => (
+                    {Array.from({ length: canWrite ? 23 : 22 }).map((_, j) => (
                       <td key={j} className="py-3 pr-4">
                         <div className="h-4 bg-slate-200 rounded animate-pulse w-20"></div>
                       </td>
@@ -1066,7 +1120,7 @@ export default function CatalogoPage() {
                 ))
               ) : error ? (
                 <tr>
-                  <td colSpan={canWrite ? 21 : 20} className="py-12">
+                  <td colSpan={canWrite ? 23 : 22} className="py-12">
                     <div className="flex flex-col items-center text-center gap-3">
                       <div className="w-12 h-12 rounded-full bg-red-100 flex items-center justify-center">
                         <i className="ri-error-warning-line text-red-500 text-xl"></i>
@@ -1094,7 +1148,7 @@ export default function CatalogoPage() {
                 </tr>
               ) : searchLoading ? (
                 <tr>
-                  <td colSpan={canWrite ? 21 : 20} className="py-12 text-center">
+                  <td colSpan={canWrite ? 23 : 22} className="py-12 text-center">
                     <div className="flex flex-col items-center gap-3">
                       <div className="w-8 h-8 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin"></div>
                       <p className="text-sm text-slate-500">Buscando en todo el catálogo...</p>
@@ -1103,7 +1157,7 @@ export default function CatalogoPage() {
                 </tr>
               ) : search && search.trim() && searchResults !== null && searchResults.length === 0 ? (
                 <tr>
-                  <td colSpan={canWrite ? 21 : 20} className="py-12 text-center">
+                  <td colSpan={canWrite ? 23 : 22} className="py-12 text-center">
                     <div className="flex flex-col items-center gap-3">
                       <div className="w-12 h-12 rounded-full bg-amber-100 flex items-center justify-center">
                         <i className="ri-search-line text-amber-500 text-xl"></i>
@@ -1153,6 +1207,7 @@ export default function CatalogoPage() {
                     <td className="py-3 pr-4 text-slate-600 whitespace-nowrap text-xs">
                       {centrosCostosMap.get(item.centro_costo_id || '') || <span className="text-slate-400 italic">—</span>}
                     </td>
+                    <CeldasHomologacion mapa={homologacionMap} disponible={homologacionDisponible} centroId={item.centro_costo_id} companiaId={item.compania_id} />
                     <td className="py-3 pr-4 whitespace-nowrap">
                       <button
                         onClick={() => toggleActiva(item)}
@@ -1194,7 +1249,7 @@ export default function CatalogoPage() {
                 ))
               ) : paginated.length === 0 ? (
                 <tr>
-                  <td colSpan={canWrite ? 21 : 20} className="py-8 text-center text-slate-400">
+                  <td colSpan={canWrite ? 23 : 22} className="py-8 text-center text-slate-400">
                     No se encontraron resultados
                   </td>
                 </tr>
@@ -1232,6 +1287,7 @@ export default function CatalogoPage() {
                     <td className="py-3 pr-4 text-slate-600 whitespace-nowrap text-xs">
                       {centrosCostosMap.get(item.centro_costo_id || '') || <span className="text-slate-400 italic">—</span>}
                     </td>
+                    <CeldasHomologacion mapa={homologacionMap} disponible={homologacionDisponible} centroId={item.centro_costo_id} companiaId={item.compania_id} />
                     <td className="py-3 pr-4 whitespace-nowrap">
                       <button
                         onClick={() => toggleActiva(item)}
@@ -1312,6 +1368,7 @@ export default function CatalogoPage() {
         paises={paises}
         companias={companias}
         centrosCostos={centrosCostos}
+        homologacionMap={homologacionDisponible ? homologacionMap : undefined}
         onClose={() => {
           setModalOpen(false);
           setEditing(null);
